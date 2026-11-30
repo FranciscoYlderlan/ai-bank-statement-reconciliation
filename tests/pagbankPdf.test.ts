@@ -145,6 +145,35 @@ describe("conferencia pela cadeia de saldo — a prova de que a leitura fechou",
     expect(rejectionReason(r)).toBeNull();
   });
 
+  it("a prova do modulo comum fecha: crescente, primeiro dia sem saldo anterior (FA-09)", () => {
+    const { prova, ordem, quantidadeLancamentos } = parsePagBankPages(pages).prova;
+    expect(prova.status).toBe("fechada");
+    expect(ordem).toBe("crescente");
+    expect(quantidadeLancamentos).toBe(22);
+    expect(prova.linhasNaoLidas).toBe(0);
+    expect(prova.saldoInicialDeclarado).toBeNull();
+    expect(prova.primeiroEloSemSaldoAnterior).toBe(true);
+    expect(prova.declaradoConfere).toBe(true);
+    expect(prova.somaLancamentos).toBe(prova.saldoFinalCalculado - prova.saldoInicialCalculado);
+    expect(prova.saldoFinalCalculado).toBe(3318); // ultimo "Saldo do dia": R$ 33,18
+  });
+
+  it("lancamento depois do ultimo saldo do dia e recusado (nao fica sem conferencia)", () => {
+    const comSobra = [...pages];
+    comSobra[1] += "\n14/08/2026 Pix recebido - Bumba Acai R$ 10,00";
+    const r = parsePagBankPages(comSobra);
+    expect(isTrustworthy(r)).toBe(false);
+    expect(rejectionReason(r)).toMatch(/^LEITURA_CADEIA_DIVERGENTE: /);
+  });
+
+  it("lancamento fora do periodo do cabecalho e recusado (ERR-18)", () => {
+    const fora = pages.map((p) => p.replace("Periodo: 15/07/2026 a 14/08/2026", "Periodo: 18/07/2026 a 14/08/2026"));
+    const r = parsePagBankPages(fora);
+    expect(r.audit.foraDoPeriodo).toBe(2);
+    expect(isTrustworthy(r)).toBe(false);
+    expect(r.prova.recusas.map((x) => x.id)).toContain("ERR-18");
+  });
+
   it("lancamento FALTANDO quebra a conferencia (nao passa em silencio)", () => {
     // remove uma das duas vendas de 05/08 sem mexer no saldo daquele dia
     const mutiladas = pages.map((p) =>
@@ -153,7 +182,8 @@ describe("conferencia pela cadeia de saldo — a prova de que a leitura fechou",
     const r = parsePagBankPages(mutiladas);
     expect(r.audit.divergentes).toBeGreaterThan(0);
     expect(isTrustworthy(r)).toBe(false);
-    expect(rejectionReason(r)).toMatch(/cadeia de saldo/i);
+    expect(rejectionReason(r)).toMatch(/^LEITURA_CADEIA_DIVERGENTE: /); // ERR-16
+    expect(r.prova.prova.status).toBe("aberta");
   });
 
   it("lancamento DUPLICADO tambem quebra a conferencia", () => {
@@ -173,7 +203,7 @@ describe("conferencia pela cadeia de saldo — a prova de que a leitura fechou",
     const r = parsePagBankPages(comRuido);
     expect(r.unread.length).toBe(1);
     expect(isTrustworthy(r)).toBe(false);
-    expect(rejectionReason(r)).toMatch(/não reconhecida/i);
+    expect(rejectionReason(r)).toMatch(/^LEITURA_LINHA_NAO_LIDA: .*Transferência agendada/); // ERR-17
   });
 
   it("sem saldo do dia nenhum, a leitura nao e aceita (nada a conferir)", () => {
@@ -183,7 +213,7 @@ describe("conferencia pela cadeia de saldo — a prova de que a leitura fechou",
     const r = parsePagBankPages(semSaldo);
     expect(r.transactions.length).toBe(22);
     expect(isTrustworthy(r)).toBe(false);
-    expect(rejectionReason(r)).toMatch(/saldo do dia/i);
+    expect(rejectionReason(r)).toMatch(/^LEITURA_SEM_SALDO_PARA_CONFERIR: /); // ERR-20 (AC-32)
   });
 });
 
@@ -256,7 +286,7 @@ describe("HybridStatementParser — determinístico primeiro, IA para o resto", 
     await h.parse(pdfRaw);
     expect(ai.chamado).toBe(true);
     expect(info?.kind).toBe("ai");
-    expect(info?.reason).toMatch(/cadeia de saldo/i);
+    expect(info?.reason).toMatch(/^LEITURA_CADEIA_DIVERGENTE: .*05\/08\/2026/);
   });
 
   it("arquivo que nao e PDF (OFX/CSV) vai direto para a IA", async () => {

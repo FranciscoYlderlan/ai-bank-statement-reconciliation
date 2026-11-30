@@ -2,6 +2,14 @@ import { Transaction } from "../../domain/transaction";
 import { Money } from "../../domain/money";
 import { PlainDate } from "../../domain/dateptbr";
 import { accountRefFor } from "../../domain/accountRef";
+import {
+  ItemPorData,
+  ResultadoProva,
+  gruposPorData,
+  leituraAceita,
+  motivoRecusa,
+  provarLeitura,
+} from "./statementProof";
 
 /**
  * PARSER DETERMINISTICO — extrato de conta PagBank / PagSeguro (PDF).
@@ -18,6 +26,9 @@ import { accountRefFor } from "../../domain/accountRef";
  * fechar em todos os dias, a extracao esta provadamente completa — nenhum
  * lancamento a mais, nenhum a menos. Se nao fechar, o resultado e recusado e
  * quem le o arquivo passa a ser a IA (ver adapters/parsers/hybrid.ts).
+ *
+ * A regra de aceite NAO mora aqui: o parser so le e entrega os itens (lancamento
+ * e saldo, por data) ao modulo comum da prova (`statementProof.ts`, ENT-04).
  */
 
 /** Uma linha do extrato que nao virou lancamento nem conferencia. */
@@ -43,6 +54,8 @@ export interface PagBankParseResult {
   audit: BalanceAudit;
   unread: UnreadLine[];
   cabecalho: PagBankHeader;
+  /** a prova do modulo comum (ENT-04): e ela que decide o aceite. */
+  prova: ResultadoProva;
 }
 
 export interface PagBankHeader {
@@ -173,10 +186,12 @@ const RE_RUIDO_NA_TABELA = [
 ];
 
 /** Descricao que representa SALDO — conferencia, nunca lancamento. */
-function classificaSaldo(descricao: string): "dia" | "outro" | null {
+function classificaSaldo(descricao: string): "dia" | "inicial" | "final" | "outro" | null {
   const d = semAcento(descricao).trim();
   if (/^saldo do dia\b/.test(d)) return "dia";
-  if (/^saldo\s+(anterior|inicial|final|em conta|atual|disponivel)/.test(d)) return "outro";
+  if (/^saldo\s+(anterior|inicial)\b/.test(d)) return "inicial";
+  if (/^saldo\s+final\b/.test(d)) return "final";
+  if (/^saldo\s+(em conta|atual|disponivel)/.test(d)) return "outro";
   return null;
 }
 
@@ -184,17 +199,10 @@ function parseValorBr(s: string): number {
   return Math.round(Number(s.replace(/\./g, "").replace(",", ".")) * 100);
 }
 
-function antes(a: PlainDate, b: PlainDate): boolean {
-  return (
-    a.year < b.year ||
-    (a.year === b.year && (a.month < b.month || (a.month === b.month && a.day < b.day)))
-  );
-}
-
 /**
  * Le as paginas de texto de um extrato PagBank. Nao lanca: devolve o que
- * conseguiu ler MAIS a conferencia e as linhas nao lidas, para quem chamou
- * decidir se aceita o resultado.
+ * conseguiu ler MAIS a prova e as linhas nao lidas, para quem chamou decidir se
+ * aceita o resultado.
  */
 export function parsePagBankPages(pages: string[]): PagBankParseResult {
   const textoTodo = pages.join("\n");
@@ -203,38 +211,15 @@ export function parsePagBankPages(pages: string[]): PagBankParseResult {
 
   const transactions: Transaction[] = [];
   const unread: UnreadLine[] = [];
-  const detalhes: string[] = [];
-  let conferidos = 0;
-  let divergentes = 0;
-  let foraDoPeriodo = 0;
-
-  // cadeia de saldo: acumula o movimento do dia corrente ate aparecer o
-  // "Saldo do dia" daquela data, que fecha (ou nao) a conta.
-  let saldoAnterior: number | null = null;
-  let movimentoDoDia = 0;
-
-  const fechaDia = (data: PlainDate, saldoDeclarado: number) => {
-    if (saldoAnterior !== null) {
-      conferidos++;
-      const esperado = saldoAnterior + movimentoDoDia;
-      if (esperado !== saldoDeclarado) {
-        divergentes++;
-        detalhes.push(
-          `${data.day.toString().padStart(2, "0")}/${data.month.toString().padStart(2, "0")}: ` +
-            `saldo do dia R$ ${(saldoDeclarado / 100).toFixed(2)} nao confere com ` +
-            `R$ ${(esperado / 100).toFixed(2)} (anterior + lancamentos lidos).`,
-        );
-      }
-    }
-    saldoAnterior = saldoDeclarado;
-    movimentoDoDia = 0;
-  };
+  const itens: ItemPorData[] = [];
+  let saldoInicialDeclarado: number | null = null;
+  let saldoFinalDeclarado: number | null = null;
 
   pages.forEach((pageText, pageIndex) => {
     // Cada pagina tem um bloco de identificacao antes da tabela (e o cabecalho
     // das colunas se repete na pagina 2). Tudo o que vem ANTES da tabela e
     // ignorado por POSICAO; dentro da tabela, o criterio passa a ser estrito —
-    // linha que nao vira lancamento nem conferencia conta como nao lida.
+    // linha que nao vira lancamento nem saldo conta como nao lida.
     let naTabela = false;
     for (const bruta of pageText.split(/\r?\n/)) {
       const linha = bruta.replace(/\s+/g, " ").trim();
@@ -260,31 +245,28 @@ export function parsePagBankPages(pages: string[]): PagBankParseResult {
       const descricao = m[2].replace(/\s+/g, " ").trim();
       const negativo = m[3] === "-" || m[4] === "-";
       const cents = parseValorBr(m[5]);
+      const comSinal = negativo ? -cents : cents;
 
-      // O acumulado do dia NAO e zerado na virada de pagina de proposito: neste
-      // extrato os lancamentos de 10/08 terminam numa pagina e o "Saldo do dia"
-      // da mesma data abre a seguinte. Quem zera o acumulado e o fechamento do
-      // dia, nunca o fim da pagina.
+      // A virada de pagina nao importa: neste extrato os lancamentos de 10/08
+      // terminam numa pagina e o "Saldo do dia" da mesma data abre a seguinte.
+      // A prova agrupa por DATA, nao por pagina.
       const saldo = classificaSaldo(descricao);
       if (saldo === "dia") {
-        fechaDia(data, negativo ? -cents : cents);
+        itens.push({ tipo: "saldo", data, saldoCentavos: comSinal });
         continue;
       }
-      if (saldo === "outro") {
+      if (saldo === "inicial") {
         // saldo anterior/inicial serve de ancora, nao de lancamento
-        if (saldoAnterior === null) saldoAnterior = negativo ? -cents : cents;
+        if (saldoInicialDeclarado === null) saldoInicialDeclarado = comSinal;
         continue;
       }
-
-      movimentoDoDia += negativo ? -cents : cents;
-
-      if (
-        (cabecalho.periodoInicio && antes(data, cabecalho.periodoInicio)) ||
-        (cabecalho.periodoFim && antes(cabecalho.periodoFim, data))
-      ) {
-        foraDoPeriodo++;
+      if (saldo === "final") {
+        saldoFinalDeclarado = comSinal;
+        continue;
       }
+      if (saldo === "outro") continue; // saldo informativo: nunca lancamento
 
+      itens.push({ tipo: "lancamento", data, valorCentavos: comSinal });
       transactions.push({
         date: data,
         description: descricao,
@@ -297,48 +279,52 @@ export function parsePagBankPages(pages: string[]): PagBankParseResult {
     }
   });
 
+  const prova = provarLeitura({
+    grupos: gruposPorData(itens),
+    linhasNaoLidas: unread.map((u) => ({ pagina: u.page, texto: u.text })),
+    saldoInicialDeclarado,
+    saldoFinalDeclarado,
+    periodoInicio: cabecalho.periodoInicio,
+    periodoFim: cabecalho.periodoFim,
+  });
+
   return {
     transactions,
-    audit: { conferidos, divergentes, foraDoPeriodo, detalhes },
+    audit: {
+      conferidos: prova.prova.elosConferidos,
+      divergentes: prova.prova.divergencias,
+      foraDoPeriodo: prova.prova.foraDoPeriodo,
+      detalhes: prova.prova.detalhes,
+    },
     unread,
     cabecalho,
+    prova,
   };
 }
 
 /**
- * A leitura pode ser aceita? Exige que a cadeia de saldo tenha FECHADO — ao
- * menos um dia conferido e nenhuma divergencia —, nenhuma data fora do periodo
- * e nada de sobra que o parser nao soube interpretar.
+ * A leitura pode ser aceita? Quem decide e o modulo comum da prova (RN-06):
+ * cadeia de saldo fechada, saldo declarado igual ao calculado, nenhuma data
+ * fora do periodo e nada de sobra que o parser nao soube interpretar.
  *
  * O criterio e deliberadamente severo. Um parser deterministico que erra em
  * silencio e pior do que nao ter parser nenhum: o erro dele parece certeza. Na
  * duvida, recusamos e deixamos a IA ler o arquivo.
  *
- * LIMITE CONHECIDO: os lancamentos do PRIMEIRO dia do extrato nao entram na
- * conferencia. O saldo daquele dia e o primeiro elo da corrente — nao ha saldo
- * anterior no documento para compara-lo — entao ele so estabelece o ponto de
- * partida. Do segundo dia em diante, todo lancamento esta coberto.
+ * LIMITE CONHECIDO: o PagBank nao declara saldo inicial, entao os lancamentos
+ * do PRIMEIRO dia nao entram na conferencia de valor (FA-09,
+ * `primeiroEloSemSaldoAnterior`). A falta de uma linha ali e pega pela regra de
+ * linha nao lida. Do segundo dia em diante, todo lancamento esta coberto.
  */
 export function isTrustworthy(r: PagBankParseResult): boolean {
-  return (
-    r.transactions.length > 0 &&
-    r.audit.conferidos > 0 &&
-    r.audit.divergentes === 0 &&
-    r.audit.foraDoPeriodo === 0 &&
-    r.unread.length === 0
-  );
+  return leituraAceita(r.prova);
 }
 
-/** Motivo da recusa, em uma frase (vai para o log e para o relatorio). */
+/**
+ * Motivo da recusa, em uma frase, com o codigo do catalogo no comeco
+ * (`LEITURA_...: frase`). Vai para o log e para o relatorio.
+ */
 export function rejectionReason(r: PagBankParseResult): string | null {
-  if (isTrustworthy(r)) return null;
-  if (r.transactions.length === 0) return "nenhum lançamento reconhecido";
-  if (r.audit.conferidos === 0) return "o extrato não trouxe saldo do dia para conferir";
-  if (r.audit.divergentes > 0) {
-    return `a cadeia de saldo não fechou em ${r.audit.divergentes} dia(s): ${r.audit.detalhes[0]}`;
-  }
-  if (r.audit.foraDoPeriodo > 0) {
-    return `${r.audit.foraDoPeriodo} lançamento(s) com data fora do período do extrato`;
-  }
-  return `${r.unread.length} linha(s) não reconhecida(s), ex.: "${r.unread[0]?.text ?? ""}"`;
+  const recusa = motivoRecusa(r.prova);
+  return recusa ? `${recusa.codigo}: ${recusa.mensagem}` : null;
 }
