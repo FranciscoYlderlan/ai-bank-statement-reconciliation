@@ -45,6 +45,42 @@ describe("reconhecimento do layout PagBank", () => {
     expect(isPagBankStatement("Stone\nExtrato\nData Descrição Valor")).toBe(false);
   });
 
+  it("reconhece pelas paginas: so a 1a pagina conta", () => {
+    expect(isPagBankStatement(pages)).toBe(true);
+    // a 2a pagina sozinha so tem a tabela, sem o bloco do emissor
+    expect(isPagBankStatement([pages[1]])).toBe(false);
+  });
+
+  it("aceita o emissor 'PagBank' no lugar de '<codigo> - PagSeguro Internet'", () => {
+    const p1 = pages[0].replace("290 - PagSeguro Internet S/A", "PagBank");
+    expect(isPagBankStatement([p1, pages[1]])).toBe(true);
+  });
+
+  it("o nome do emissor DENTRO da tabela nao basta (AC-29: contraparte da Stone, descricao do iFood)", () => {
+    const stone = [
+      "Extrato de conta corrente",
+      "Dados da conta",
+      "Stone Instituição de Pagamento S.A.",
+      "DATA TIPO DESCRIÇÃO VALOR SALDO CONTRAPARTE",
+      "05/08/26 Entrada Pix recebido R$ 10,00 R$ 10,00 PAGSEGURO INTERNET",
+      "Extrato da conta",
+    ].join("\n");
+    expect(isPagBankStatement(stone)).toBe(false);
+    const ifood = [
+      "Extrato da Conta Digital iFood",
+      "Data Movimentação Descrição da movimentação Valor",
+      "05/08/2026 Transferência Pix PagSeguro Internet R$ 10,00",
+    ].join("\n");
+    expect(isPagBankStatement(ifood)).toBe(false);
+  });
+
+  it("exige 'Extrato da conta' sozinho na linha, antes da tabela", () => {
+    const semTitulo = pages[0].replace(/^Extrato da conta$/m, "Extrato da conta digital");
+    expect(isPagBankStatement([semTitulo])).toBe(false);
+    const tituloDepois = pages[0].replace(/^Extrato da conta$/m, "") + "\nExtrato da conta";
+    expect(isPagBankStatement([tituloDepois])).toBe(false);
+  });
+
   it("le instituicao, agencia, conta e periodo do cabecalho", () => {
     const h = readHeader(texto);
     expect(h.instituicao).toContain("PagSeguro");

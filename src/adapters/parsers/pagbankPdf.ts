@@ -62,17 +62,40 @@ function semAcento(s: string): string {
 }
 
 /**
- * Este texto e um extrato PagBank/PagSeguro? Exige as TRES marcas juntas —
- * emissor, titulo do documento e as colunas da tabela. Uma so delas apareceria
- * por acaso em outro documento; as tres, nao.
+ * Este texto e um extrato PagBank/PagSeguro? (RN-07, assinatura do cabecalho)
+ *
+ * Olha so a 1a pagina, e so o que vem ANTES da tabela: o bloco de
+ * identificacao do emissor. Exige as tres marcas juntas:
+ *   - uma linha do emissor: "<codigo> - PagSeguro Internet ..." ou "PagBank ...";
+ *   - a linha "Extrato da conta", sozinha;
+ *   - o cabecalho das colunas da tabela ("Data ... Valor" / "Descrição").
+ *
+ * Por que antes da tabela: "PAGSEGURO INTERNET" aparece como CONTRAPARTE no
+ * extrato da Stone, e "PagSeguro" numa descricao do iFood. Procurar o nome no
+ * texto inteiro mandaria esses extratos para o parser errado (AC-29).
+ *
+ * Recebe as paginas ou o texto. No texto, o bloco antes do primeiro cabecalho
+ * de tabela e o da 1a pagina, entao o resultado e o mesmo.
  */
-export function isPagBankStatement(text: string): boolean {
-  const t = semAcento(text);
-  const emissor = /pagseguro|pagbank/.test(t);
-  const documento = /extrato da conta/.test(t);
-  const colunas = /\bdata\b/.test(t) && /\bvalor\b/.test(t) && /descric/.test(t);
-  return emissor && documento && colunas;
+export function isPagBankStatement(input: string | string[]): boolean {
+  const primeira = Array.isArray(input) ? (input[0] ?? "") : input;
+  let emissor = false;
+  let documento = false;
+  for (const bruta of primeira.split(/\r?\n/)) {
+    const original = bruta.replace(/\s+/g, " ").trim();
+    const linha = semAcento(original);
+    if (RE_CABECALHO_TABELA.test(linha) || RE_LANCAMENTO.test(original)) {
+      // a tabela comecou: so vale se for o cabecalho das colunas
+      return emissor && documento && RE_CABECALHO_TABELA.test(linha);
+    }
+    if (RE_EMISSOR.some((re) => re.test(linha))) emissor = true;
+    if (/^extrato da conta$/.test(linha)) documento = true;
+  }
+  return false;
 }
+
+/** Linha do emissor no bloco de identificacao (ja sem acento e minuscula). */
+const RE_EMISSOR = [/^\d{3}\s*-\s*pagseguro internet\b/, /^pagbank\b/];
 
 /* ── leitura do cabecalho ───────────────────────────────────────────────── */
 
