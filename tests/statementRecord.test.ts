@@ -10,6 +10,7 @@ import {
   sameStatementKey,
   isValidCompetencia,
 } from "../src/domain/statementRecord";
+import { fileHash } from "../src/domain/fileHash";
 
 const HASH_A = "a".repeat(64);
 
@@ -197,5 +198,36 @@ describe("ENT-02 — derivados e chave", () => {
     expect(e).toBeInstanceOf(Error);
     expect(e.code).toBe("REGISTRO_DUPLICADO");
     expect(e.name).toBe("HistoricoError");
+  });
+});
+
+describe("fileHash — SHA-256 dos bytes (ERR-13)", () => {
+  it("mesmo conteudo -> mesmo hash de 64 hexadecimais minusculos", async () => {
+    const a = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 0, 255, 10]);
+    const b = new Uint8Array(Array.from(a)); // outra instancia, mesmos bytes
+    const ha = await fileHash(a);
+    const hb = await fileHash(b);
+    expect(ha).toBe(hb);
+    expect(ha).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("bate com o vetor conhecido do SHA-256 ('abc' e vazio)", async () => {
+    expect(await fileHash(new TextEncoder().encode("abc"))).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+    expect(await fileHash(new Uint8Array())).toBe(
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
+  });
+
+  it("um byte diferente -> hash diferente", async () => {
+    const a = new Uint8Array([1, 2, 3]);
+    const b = new Uint8Array([1, 2, 4]);
+    expect(await fileHash(a)).not.toBe(await fileHash(b));
+  });
+
+  it("o hash calculado passa na validacao de ENT-02", async () => {
+    const h = await fileHash(new Uint8Array([9, 9, 9]));
+    expect(invalido({ hashArquivo: h })).toBe("sem erro");
   });
 });
