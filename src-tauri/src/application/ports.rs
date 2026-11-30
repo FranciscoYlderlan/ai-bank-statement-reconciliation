@@ -1,4 +1,4 @@
-//! Portas (traits) — a fronteira testavel. Nenhum use case importa rusqlite,
+//! Portas (traits) — a fronteira testavel. Nenhum use case importa sqlx,
 //! reqwest, zip ou windows: recebe estas traits por injecao.
 use crate::domain::competence::Competence;
 use crate::domain::layout::SheetRowLayout;
