@@ -181,6 +181,10 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::new().build())
+        // Historico de extratos: o front abre `sqlite:historico.db` (arquivo no
+        // app config dir; no Windows, %APPDATA%\<identifier>). A migracao roda
+        // no TS (`sqliteSchema.ts`); o plugin nao recebe migracoes aqui.
+        .plugin(tauri_plugin_sql::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
             read_file_bytes,
             write_file_bytes,
