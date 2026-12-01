@@ -104,6 +104,24 @@ describe("SqliteLedger — especifico do SQLite", () => {
     expect(await ledger.findRecords([{ ...KEY, conta: "999" }])).toEqual([]);
   });
 
+  it("B1: total acima do inteiro seguro -> ERR-12, nada gravado e o historico segue legivel", async () => {
+    const { ledger } = await opened();
+    await ledger.saveRecords([rec()], { replaceKeys: [] });
+    for (const over of [
+      { totalEntradaCentavos: 2 ** 53 + 2 },
+      { totalSaidaCentavos: 1e20 },
+      { quantidadeLancamentos: 1e20 },
+    ]) {
+      expect(
+        await codeOf(ledger.saveRecords([rec({ conta: "777", hashArquivo: H2, ...over })], { replaceKeys: [] })),
+      ).toBe("TOTAL_INVALIDO");
+    }
+    expect(await ledger.findRecords([{ ...KEY, conta: "777" }])).toEqual([]);
+    const lidos = await ledger.listByCompetence("2026-07");
+    expect(lidos).toHaveLength(1);
+    expect(lidos[0].conta).toBe("123");
+  });
+
   it("executor que lanca na gravacao -> ERR-07 e nada gravado (AC-09)", async () => {
     const { exec, ledger } = await opened();
     exec.fail = new Error("database or disk is full");

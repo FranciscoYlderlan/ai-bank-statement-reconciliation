@@ -153,6 +153,13 @@ describe("ENT-02 — totais e quantidade (ERR-12, AC-14)", () => {
     ["quantidadeLancamentos zero", { quantidadeLancamentos: 0 }],
     ["quantidadeLancamentos negativa", { quantidadeLancamentos: -3 }],
     ["quantidadeLancamentos nao inteira", { quantidadeLancamentos: 1.5 }],
+    ["totalEntradaCentavos 2^53+2 (acima do inteiro seguro)", { totalEntradaCentavos: 2 ** 53 + 2 }],
+    ["totalEntradaCentavos 1e20", { totalEntradaCentavos: 1e20 }],
+    ["totalSaidaCentavos 2^53+2", { totalSaidaCentavos: 2 ** 53 + 2 }],
+    ["totalSaidaCentavos 1e20", { totalSaidaCentavos: 1e20 }],
+    ["totalSaidaCentavos Infinity", { totalSaidaCentavos: Number.POSITIVE_INFINITY }],
+    ["quantidadeLancamentos 2^53+2", { quantidadeLancamentos: 2 ** 53 + 2 }],
+    ["quantidadeLancamentos 1e20", { quantidadeLancamentos: 1e20 }],
   ])("%s -> TOTAL_INVALIDO", (_n, over) => {
     expect(invalido(over)).toBe("TOTAL_INVALIDO");
   });
