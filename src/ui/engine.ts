@@ -62,6 +62,7 @@ import {
   HistoryDecision,
   HistoryPlan,
   MissingAccount,
+  accountKeyOf,
   buildStatementRecords,
   commitStatementHistory,
   planStatementHistory,
@@ -247,9 +248,10 @@ export async function prepareHistory(
         accountOverrides: overrides,
       });
     } catch (e) {
-      // banco ou conta digitados fora do formato: pergunta de novo (ERR-08)
-      if (overrides && isHistoricoError(e, "EXTRATO_SEM_CONTA")) {
+      // ERR-08 (conta fora do formato lida do extrato ou digitada): pede banco e conta (FA-11)
+      if (isHistoricoError(e, "EXTRATO_SEM_CONTA")) {
         const pendencias = pendenciasDasContasInformadas(arquivo.transactions, overrides);
+        if (pendencias.length === 0) return { kind: "seguir-com-erro", outcome: erroOutcome(e) };
         const novos = await hooks.informarContas(pendencias, HISTORICO_MENSAGENS.EXTRATO_SEM_CONTA);
         if (!novos) return { kind: "cancelado" };
         overrides = { ...overrides, ...novos };
@@ -276,14 +278,21 @@ export async function prepareHistory(
   return { kind: "seguir", plan };
 }
 
+/** A conta lida do extrato passa em ENT-02 (banco kebab-case de ate 40, conta de ate 30 algarismos)? */
+function contaLidaValida(accountId: string): boolean {
+  const k = accountKeyOf(accountId);
+  return !!k && k.banco.length <= 40 && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(k.banco) && k.conta.length <= 30;
+}
+
 /** As contas que o usuario informou, para perguntar de novo quando vieram invalidas. */
 function pendenciasDasContasInformadas(
   transactions: Transaction[],
-  overrides: Record<string, AccountOverride>,
+  overrides: Record<string, AccountOverride> | undefined,
 ): MissingAccount[] {
   const porConta = new Map<string, MissingAccount>();
   for (const tx of transactions) {
-    if (!(tx.account.id in overrides)) continue;
+    // informada pelo usuario e invalida, ou lida do extrato e fora do formato (ERR-08)
+    if (!(overrides && tx.account.id in overrides) && contaLidaValida(tx.account.id)) continue;
     const p = porConta.get(tx.account.id) ?? {
       code: "EXTRATO_SEM_CONTA" as const,
       accountId: tx.account.id,

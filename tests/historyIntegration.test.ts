@@ -271,6 +271,43 @@ describe("FA-11: extrato sem conta (ERR-08)", () => {
     expect(prep.kind).toBe("seguir");
   });
 
+  it("B2: conta de 31 algarismos abre o pedido; cancelar = nada gravado", async () => {
+    const repo = new MemoryLedger();
+    const longa = accountRefFor("PagBank", "1".repeat(31));
+    const h = hooks(repo);
+    const prep = await prepareHistory(h, {
+      bytes: BYTES,
+      fileName: "extrato.csv",
+      transactions: [tx("2026-07-02", "credit", 1000, longa)],
+    });
+    expect(h.informar).toHaveBeenCalledTimes(1);
+    expect(h.informar.mock.calls[0][1]).toBe(HISTORICO_MENSAGENS.EXTRATO_SEM_CONTA);
+    expect(prep).toEqual({ kind: "cancelado" });
+    expect(await repo.listCompetences()).toEqual([]);
+  });
+
+  it("B2: banco com nome acima de 40 caracteres abre o pedido; com a conta corrigida, segue", async () => {
+    const repo = new MemoryLedger();
+    const longo = accountRefFor("Banco " + "muito longo ".repeat(5), "123");
+    const informar = vi.fn(async (_p: unknown, _m: string) => ({
+      [longo.id]: { banco: "banco-longo", conta: "123" },
+    }));
+    const prep = await prepareHistory(hooks(repo, { informarContas: informar }), {
+      bytes: BYTES,
+      fileName: "extrato.csv",
+      transactions: [tx("2026-07-02", "credit", 1000, longo)],
+    });
+    expect(informar).toHaveBeenCalledTimes(1);
+    expect(prep.kind).toBe("seguir");
+    const cancelado = await prepareHistory(hooks(repo), {
+      bytes: BYTES,
+      fileName: "extrato.csv",
+      transactions: [tx("2026-07-02", "credit", 1000, longo)],
+    });
+    expect(cancelado).toEqual({ kind: "cancelado" });
+    expect(await repo.listCompetences()).toEqual([]);
+  });
+
   it("desistir do pedido de conta cancela: nada gravado", async () => {
     const prep = await prepareHistory(hooks(new MemoryLedger()), {
       bytes: BYTES,
