@@ -182,8 +182,10 @@ function Painel({
                 <th className="p-3 text-right font-semibold">Entradas</th>
                 <th className="p-3 text-right font-semibold">Saídas</th>
                 <th className="p-3 text-right font-semibold">Líquido</th>
+                <th className="p-3 text-right font-semibold">Quantidade</th>
                 <th className="p-3 font-semibold">Arquivo</th>
                 <th className="p-3 font-semibold">Importado em</th>
+                <th className="p-3 font-semibold">Substituído em</th>
               </tr>
             </thead>
             <tbody>
@@ -201,14 +203,22 @@ function Painel({
                     {formatCents(r.totalSaidaCentavos)}
                   </td>
                   <td className="p-3 text-right font-mono">{formatCents(liquidoCentavos(r))}</td>
+                  <td className="p-3 text-right font-mono">{r.quantidadeLancamentos}</td>
                   <td className="break-all p-3 text-xs text-ink-soft">{r.nomeArquivo}</td>
                   <td className="p-3 font-mono text-xs text-ink-soft">
                     {dataBr(r.importadoEm.slice(0, 10))}
+                  </td>
+                  <td className="p-3 font-mono text-xs text-ink-soft">
                     {r.substituidoEm ? (
-                      <span className="ml-2 rounded-pill bg-cofre-soft px-2 py-0.5 font-sans font-semibold text-cofre">
-                        substituído
-                      </span>
-                    ) : null}
+                      <>
+                        {dataBr(r.substituidoEm.slice(0, 10))}
+                        <span className="ml-2 rounded-pill bg-cofre-soft px-2 py-0.5 font-sans font-semibold text-cofre">
+                          substituído
+                        </span>
+                      </>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                 </tr>
               ))}
