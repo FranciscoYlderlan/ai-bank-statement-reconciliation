@@ -12,6 +12,7 @@ import { AccountRef } from "./transaction";
 
 const CONHECIDAS = [
   "stone",
+  "ifood",
   "pagseguro",
   "pagbank",
   "mercado pago",
@@ -40,9 +41,16 @@ export function normalizeBanco(banco: string): string {
   return slug(banco);
 }
 
-/** Prefixo curto e estavel da instituicao ("PagSeguro Internet S/A" -> "pagseguro"). */
+function semAcento(s: string): string {
+  return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+}
+
+/**
+ * Prefixo curto e estavel da instituicao ("PagSeguro Internet S/A" -> "pagseguro").
+ * A busca roda sem acento: "Itaú Unibanco" e "Itau Unibanco" dao o mesmo "itau".
+ */
 export function shortInstitution(instituicao: string): string {
-  const low = instituicao.toLowerCase();
+  const low = semAcento(instituicao);
   const hit = CONHECIDAS.find((k) => low.includes(k));
   return hit ? slug(hit) : slug(instituicao) || "conta";
 }
