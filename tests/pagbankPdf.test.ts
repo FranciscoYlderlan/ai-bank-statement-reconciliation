@@ -104,7 +104,7 @@ describe("extracao deterministica do extrato real", () => {
     const saidas = r.transactions.filter((t) => t.direction === "debit");
     expect(saidas.map((t) => t.amount.cents)).toEqual([45600, 40000, 30000]);
     expect(saidas.every((t) => t.amount.cents > 0)).toBe(true); // valor sempre positivo
-    const pix = r.transactions.find((t) => t.description.includes("Bumba Acai"))!;
+    const pix = r.transactions.find((t) => t.description.includes("Heitor Ursula"))!;
     expect(pix.direction).toBe("credit");
     expect(pix.amount.cents).toBe(45000);
   });
@@ -120,7 +120,7 @@ describe("extracao deterministica do extrato real", () => {
     );
     const ultimaP1 = r.transactions[15];
     expect(ultimaP1.date).toEqual({ year: 2026, month: 8, day: 10 });
-    expect(r.transactions[16].description).toContain("Bumba Acai");
+    expect(r.transactions[16].description).toContain("Heitor Ursula");
   });
 
   it("a conta e a mesma que a extracao por IA produziria (dedup consistente)", () => {
@@ -212,8 +212,8 @@ describe("conferencia pela cadeia de saldo — a prova de que a leitura fechou",
   it("lancamento DUPLICADO tambem quebra a conferencia", () => {
     const infladas = [...pages];
     infladas[1] = infladas[1].replace(
-      "11/08/2026 Pix recebido - Bumba Acai R$ 450,00",
-      "11/08/2026 Pix recebido - Bumba Acai R$ 450,00\n11/08/2026 Pix recebido - Bumba Acai R$ 450,00",
+      "11/08/2026 Pix recebido - Heitor Ursula R$ 450,00",
+      "11/08/2026 Pix recebido - Heitor Ursula R$ 450,00\n11/08/2026 Pix recebido - Heitor Ursula R$ 450,00",
     );
     const r = parsePagBankPages(infladas);
     expect(r.transactions.length).toBe(23);
