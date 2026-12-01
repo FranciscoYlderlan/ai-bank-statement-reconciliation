@@ -16,6 +16,7 @@ import { RawStatement, StatementParser } from "../src/application/ports";
 import { Transaction } from "../src/domain/transaction";
 import { Money } from "../src/domain/money";
 import { PlainDate } from "../src/domain/dateptbr";
+import { accountRefFor, shortInstitution } from "../src/domain/accountRef";
 
 /**
  * ROTEAMENTO DOS PDFs POR ASSINATURA (UC-04, passo 3; RN-07).
@@ -290,5 +291,22 @@ describe("registro padrao (PARSERS_PDF)", () => {
     expect(a.info.evidencia).toEqual(b.info.evidencia);
     expect(a.info.kind).toBe("deterministic");
     expect(a.txs.length).toBe(22);
+  });
+});
+
+describe("conta do extrato — o mesmo banco com ou sem acento (accountRef)", () => {
+  it("'Itaú' e 'Itau' dao o mesmo prefixo; iFood entra na lista", () => {
+    expect(shortInstitution("Itaú Unibanco S.A.")).toBe("itau");
+    expect(shortInstitution("ITAÚ")).toBe("itau");
+    expect(shortInstitution("Itau Unibanco")).toBe("itau");
+    expect(shortInstitution("iFood Pago Instituição de Pagamento")).toBe("ifood");
+    expect(shortInstitution("Conta Digital iFood")).toBe("ifood");
+    expect(accountRefFor("Itaú Unibanco", "12345-6").id).toBe("itau-123456");
+  });
+
+  it("os prefixos que ja existiam nao mudam", () => {
+    expect(shortInstitution("PagSeguro Internet S/A")).toBe("pagseguro");
+    expect(shortInstitution("Stone Instituição de Pagamento S.A.")).toBe("stone");
+    expect(shortInstitution("")).toBe("conta");
   });
 });
