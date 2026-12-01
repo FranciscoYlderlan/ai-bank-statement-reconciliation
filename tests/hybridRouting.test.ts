@@ -311,3 +311,260 @@ describe("conta do extrato — o mesmo banco com ou sem acento (accountRef)", ()
     expect(shortInstitution("")).toBe("conta");
   });
 });
+
+/* ── AC-21 a AC-32 pelo roteador, com as 4 fixtures reais (T1) ─────────── */
+
+const fixture = (nome: string): string[] =>
+  JSON.parse(readFileSync(join(here, "fixtures", `${nome}_pages.json`), "utf-8"));
+
+const FIXTURES = {
+  pagbank7: { id: "pagbank-pdf", banco: "PagBank", paginas: 7, lancamentos: 130 },
+  ifood: { id: "ifood-pdf", banco: "iFood", paginas: 4, lancamentos: 57 },
+  stone: { id: "stone-pdf", banco: "Stone", paginas: 65, lancamentos: 898 },
+  itau: { id: "itau-pdf", banco: "Itaú", paginas: 8, lancamentos: 218 },
+} as const;
+type NomeFixture = keyof typeof FIXTURES;
+
+/** A prova que o parser do registro devolve para estas paginas. */
+function provaDoRegistro(pages: string[]) {
+  const casaram = PARSERS_PDF.filter((p) => p.reconhece(pages));
+  expect(casaram).toHaveLength(1);
+  return casaram[0].ler(pages).prova;
+}
+
+/** Uma transacao sentinela da IA: prova que o resultado veio dela, inteiro. */
+const txIa: Transaction = {
+  date: d(1),
+  description: "lido pela IA",
+  direction: "credit",
+  amount: Money.fromCents(100),
+  account: { id: "ia-1", label: "IA" },
+  sourceOrder: 0,
+  rawLine: "lido pela IA",
+};
+
+/** Le pelo roteador padrao com IA falsa. Prova fechada → sem IA. */
+async function lerPeloRoteador(pages: string[]) {
+  const ai = fakeAi([txIa]);
+  const { h, info } = roteador(PARSERS_PDF, pages, ai);
+  const txs = await h.parse(pdfRaw);
+  return { txs, ai, info: info()! };
+}
+
+/** Espera a leitura direta provada do banco, sem chamada a IA. */
+async function esperaProvada(nome: NomeFixture) {
+  const f = FIXTURES[nome];
+  const pages = fixture(nome);
+  expect(pages).toHaveLength(f.paginas);
+  const r = await lerPeloRoteador(pages);
+  expect(r.ai.chamadas).toBe(0);
+  expect(r.info.kind).toBe("deterministic");
+  expect(r.info.parserId).toBe(f.id);
+  expect(r.info.label).toBe(`Leitura direta (${f.banco} · PDF)`);
+  expect(r.info.nivel).toBe("provada");
+  expect(r.info.reason).toBeUndefined();
+  expect(r.txs).toHaveLength(f.lancamentos);
+  expect(r.txs).not.toContainEqual(txIa);
+  const prova = provaDoRegistro(pages);
+  expect(prova.prova.status).toBe("fechada");
+  expect(prova.prova.divergencias).toBe(0);
+  expect(prova.prova.linhasNaoLidas).toBe(0);
+  expect(prova.prova.foraDoPeriodo).toBe(0);
+  expect(prova.prova.somaLancamentos).toBe(prova.prova.saldoFinalCalculado - prova.prova.saldoInicialCalculado);
+  expect(r.info.evidencia?.join(" ")).toContain(`${prova.prova.elosConferidos} elo(s)`);
+  return { ...r, pages, prova };
+}
+
+/** Espera a recusa da leitura direta: a IA le o arquivo inteiro. */
+async function esperaRecusa(pages: string[], codigo: string) {
+  const r = await lerPeloRoteador(pages);
+  expect(r.ai.chamadas).toBe(1);
+  expect(r.info.kind).toBe("ai");
+  expect(r.txs).toEqual([txIa]); // nenhuma transacao do parser entra no resultado
+  expect(r.info.reason?.startsWith(`${codigo}: `)).toBe(true);
+  return r;
+}
+
+function semLinhas(pages: string[], tira: (l: string) => boolean): string[] {
+  let tirou = 0;
+  const out = pages.map((p) =>
+    p
+      .split("\n")
+      .filter((l) => {
+        if (tira(l)) {
+          tirou++;
+          return false;
+        }
+        return true;
+      })
+      .join("\n"),
+  );
+  expect(tirou).toBeGreaterThan(0);
+  return out;
+}
+
+describe("UC-04 fluxo principal pelo roteador (AC-21 a AC-24)", () => {
+  it("cada fixture casa com uma assinatura so, a do proprio banco", () => {
+    for (const nome of [...Object.keys(FIXTURES), "pagbank"]) {
+      const casaram = PARSERS_PDF.filter((p) => p.reconhece(fixture(nome))).map((p) => p.id);
+      const esperado = nome === "pagbank" ? PAGBANK_PARSER_ID : FIXTURES[nome as NomeFixture].id;
+      expect(casaram, nome).toEqual([esperado]);
+    }
+  });
+
+  it("AC-21: PagBank de 7 paginas — 130 lancamentos, 74 dias conferidos", async () => {
+    const { prova } = await esperaProvada("pagbank7");
+    expect(prova.ordem).toBe("crescente");
+    expect(prova.quantidadeLancamentos).toBe(130);
+    expect(prova.prova.elosConferidos).toBe(74);
+  });
+
+  it("AC-22: iFood — 57 lancamentos, 25 elos, saldo final R$ 253,54 = declarado", async () => {
+    const { prova } = await esperaProvada("ifood");
+    expect(prova.ordem).toBe("decrescente");
+    expect(prova.prova.elosConferidos).toBe(25);
+    expect(prova.prova.saldoFinalCalculado).toBe(25354);
+    expect(prova.prova.saldoFinalDeclarado).toBe(25354);
+    expect(prova.prova.saldoInicialCalculado).toBe(0);
+    expect(prova.prova.somaLancamentos).toBe(25354);
+    expect(prova.prova.declaradoConfere).toBe(true);
+  });
+
+  it("AC-23: Stone — 898 lancamentos em 850 grupos, soma -R$ 119,99, descricao das linhas vizinhas", async () => {
+    const { prova, txs } = await esperaProvada("stone");
+    expect(prova.ordem).toBe("decrescente");
+    expect(prova.prova.elosConferidos).toBe(849); // 850 grupos → 849 elos, 0 rupturas
+    expect(prova.prova.somaLancamentos).toBe(-11999);
+    expect(txs.every((t) => t.description.trim().length > 0)).toBe(true);
+    // ano com 2 digitos vira 20aa
+    expect(txs.every((t) => t.date.year >= 2000)).toBe(true);
+  });
+
+  it("AC-24: Itau — 218 lancamentos, 52 elos, saldo anterior R$ 0,00 e final R$ 377,03 = declarados", async () => {
+    const { prova } = await esperaProvada("itau");
+    expect(prova.ordem).toBe("decrescente");
+    expect(prova.prova.elosConferidos).toBe(52);
+    expect(prova.prova.saldoInicialDeclarado).toBe(0);
+    expect(prova.prova.saldoFinalDeclarado).toBe(37703);
+    expect(prova.prova.saldoFinalCalculado).toBe(37703);
+    expect(prova.prova.declaradoConfere).toBe(true);
+  });
+});
+
+describe("UC-04 fluxos alternativos pelo roteador (AC-25 a AC-32)", () => {
+  it("AC-25: layout sem parser — a IA le, kind ai, sem motivo", async () => {
+    const r = await lerPeloRoteador(["Banco Desconhecido S.A.\nExtrato mensal\n01/08/2026 Pix R$ 10,00"]);
+    expect(r.ai.chamadas).toBe(1);
+    expect(r.info.kind).toBe("ai");
+    expect(r.info.reason).toBeUndefined();
+    expect(r.txs).toEqual([txIa]);
+  });
+
+  it("AC-26: Itau sem uma linha de lancamento — ERR-16 com o dia", async () => {
+    const pages = semLinhas(fixture("itau"), (l) => l.includes("-900,00"));
+    const r = await esperaRecusa(pages, "LEITURA_CADEIA_DIVERGENTE");
+    expect(r.info.reason).toContain("23/11/2026");
+    expect(provaDoRegistro(pages).prova.status).toBe("aberta");
+  });
+
+  it("AC-27: Stone com linha desconhecida na tabela — ERR-17 com a linha", async () => {
+    const estranha = "LINHA DESCONHECIDA NO MEIO DA TABELA";
+    const pages = fixture("stone").map((p, i) => {
+      if (i !== 0) return p;
+      const ls = p.split("\n");
+      const k = ls.findIndex((l) => l.includes("29/11/26 Saída - R$ 100,00 R$ 197,32"));
+      expect(k).toBeGreaterThanOrEqual(0);
+      return [...ls.slice(0, k + 1), estranha, ...ls.slice(k + 1)].join("\n");
+    });
+    const r = await esperaRecusa(pages, "LEITURA_LINHA_NAO_LIDA");
+    expect(r.info.reason).toContain(estranha);
+  });
+
+  it("AC-28: iFood com saldo final do cabecalho trocado — ERR-19 com calculado e declarado", async () => {
+    const pages = fixture("ifood").map((p) =>
+      p.replace(
+        "Saldo disponível no final do período selecionado: R$ 253,54",
+        "Saldo disponível no final do período selecionado: R$ 263,54",
+      ),
+    );
+    const r = await esperaRecusa(pages, "LEITURA_SALDO_DECLARADO_DIVERGENTE");
+    expect(r.info.reason).toContain("R$ 253,54");
+    expect(r.info.reason).toContain("R$ 263,54");
+  });
+
+  it("AC-29 (a): Stone com 'PAGSEGURO INTERNET' na contraparte e reconhecida como Stone e provada", async () => {
+    const pages = fixture("stone");
+    expect(pages.join("\n")).toContain("PAGSEGURO INTERNET");
+    const { info } = await esperaProvada("stone");
+    expect(info.parserId).not.toBe(PAGBANK_PARSER_ID);
+  });
+
+  it("AC-29 (b): iFood com 'PagSeguro' numa descricao e reconhecido como iFood e provado", async () => {
+    const pages = fixture("ifood").map((p) =>
+      p.replace("13/11/2026 Pix Pix enviado -R$ 170,00", "13/11/2026 Pix Pix enviado PagSeguro Internet -R$ 170,00"),
+    );
+    expect(pages.join("\n")).toContain("PagSeguro Internet");
+    expect(PARSERS_PDF.filter((p) => p.reconhece(pages)).map((p) => p.id)).toEqual(["ifood-pdf"]);
+    const r = await lerPeloRoteador(pages);
+    expect(r.ai.chamadas).toBe(0);
+    expect(r.info.parserId).toBe("ifood-pdf");
+    expect(r.info.nivel).toBe("provada");
+    expect(r.txs).toHaveLength(57);
+    expect(r.txs.some((t) => t.description.includes("PagSeguro"))).toBe(true);
+  });
+
+  it("AC-29: texto com duas assinaturas de cabecalho reais — ERR-23", async () => {
+    const ifood = fixture("ifood");
+    const stone = fixture("stone");
+    const pages = [`${ifood[0]}\n${stone[0]}`, ...ifood.slice(1), ...stone.slice(1)];
+    const casaram = PARSERS_PDF.filter((p) => p.reconhece(pages)).map((p) => p.banco);
+    expect(casaram.length).toBeGreaterThan(1);
+    const r = await esperaRecusa(pages, "LEITURA_ASSINATURA_AMBIGUA");
+    for (const banco of casaram) expect(r.info.reason).toContain(banco);
+  });
+
+  it("AC-30: PDF sem camada de texto — ERR-15, a IA le o PDF", async () => {
+    const r = await lerPeloRoteador(["", "   "]);
+    expect(r.ai.chamadas).toBe(1);
+    expect(r.info.kind).toBe("ai");
+    expect(r.info.reason).toBe(
+      "LEITURA_PDF_SEM_TEXTO: O PDF não tem texto legível. A IA leu o arquivo como imagem.",
+    );
+  });
+
+  it("AC-31: cada fixture lida duas vezes da o mesmo resultado, e a provada vence com a IA fora do ar", async () => {
+    const aiQuebrada: StatementParser = {
+      id: "ai",
+      canParse: () => true,
+      parse: async () => {
+        throw new Error("provedor fora do ar");
+      },
+    };
+    for (const nome of Object.keys(FIXTURES) as NomeFixture[]) {
+      const pages = fixture(nome);
+      const ler = async () => {
+        let info: StrategyInfo | undefined;
+        const h = new HybridStatementParser({
+          ai: aiQuebrada,
+          pdfText: extractor(pages),
+          onStrategy: (i) => (info = i),
+          logger: silencioso(),
+        });
+        return { txs: await h.parse(pdfRaw), info: info! };
+      };
+      const a = await ler();
+      const b = await ler();
+      expect(a.txs, nome).toEqual(b.txs);
+      expect(a.info.evidencia, nome).toEqual(b.info.evidencia);
+      expect(provaDoRegistro(pages)).toEqual(provaDoRegistro(pages));
+      expect(a.info.kind, nome).toBe("deterministic");
+      expect(a.info.parserId, nome).toBe(FIXTURES[nome].id);
+      expect(a.txs, nome).toHaveLength(FIXTURES[nome].lancamentos);
+    }
+  });
+
+  it("AC-32: PagBank sem nenhuma linha 'Saldo do dia' — ERR-20, a IA le", async () => {
+    const pages = semLinhas(fixture("pagbank7"), (l) => /saldo do dia/i.test(l));
+    await esperaRecusa(pages, "LEITURA_SEM_SALDO_PARA_CONFERIR");
+  });
+});
