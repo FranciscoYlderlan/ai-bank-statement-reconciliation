@@ -14,7 +14,7 @@
  * sistema adaptavel: e dele que sai o layout de escrita, a lista de categorias
  * validas e o padrao de descricao repassado aos estagios seguintes.
  */
-import { RawStatement } from "../application/ports";
+import { RawStatement, StatementHistoryRepository } from "../application/ports";
 import {
   AiStatementParser,
   AiRuntimeConfig,
@@ -52,6 +52,28 @@ import { ruleForColumn } from "../domain/listColumns";
 import { DEFAULT_CATEGORIES } from "../domain/category";
 import { Money } from "../domain/money";
 import { ImportReport } from "../application/report";
+import { Transaction } from "../domain/transaction";
+import { fileHash } from "../domain/fileHash";
+import { HistoricoError, isHistoricoError } from "../domain/statementRecord";
+import {
+  AccountOverride,
+  BuiltRecords,
+  HistoryConflict,
+  HistoryDecision,
+  HistoryPlan,
+  MissingAccount,
+  buildStatementRecords,
+  commitStatementHistory,
+  planStatementHistory,
+} from "../application/statementHistory";
+import { MonthTotal, monthTotal } from "../application/monthTotals";
+import { agoraIsoComFuso } from "./historyLedger";
+import {
+  HISTORICO_MENSAGENS,
+  HistoricoMensagemCodigo,
+  codigoDoHistorico,
+  podeTentarDeNovo,
+} from "./historyMessages";
 
 export interface ReconcileInput {
   fileBytes: Uint8Array;
@@ -79,6 +101,11 @@ export interface ReconcileInput {
    * a leitura provada segue valendo — muda so a confianca declarada.
    */
   validarComIa?: boolean;
+  /**
+   * Historico de extratos (UC-02). Ausente: a conciliacao roda como antes, sem
+   * historico (CMP-04 no estado `vazio`).
+   */
+  historico?: HistoryHooks;
   /** progresso 0..1 + rotulo + estado por particao, para a barra de loading. */
   onProgress?: (value: number, label: string, partitions?: AiPartitionState[]) => void;
 }
@@ -111,9 +138,200 @@ export interface ReconcileOutput {
    * resultado e memorizado — clicar duas vezes nao recompacta.
    */
   serialize: (onProgress?: (pct: number) => void) => Promise<Uint8Array>;
+  /** o que aconteceu com o historico (CMP-04); nulo sem historico na execucao. */
+  historico: HistoryOutcome | null;
+  /**
+   * "Tentar de novo" do ERR-07: chama SO a gravacao do historico, com o mesmo
+   * plano e a mesma decisao. A planilha nao e gerada de novo. Nulo quando nao
+   * ha o que tentar.
+   */
+  retryHistorico: (() => Promise<HistoryOutcome>) | null;
 }
 
-export async function reconcile(input: ReconcileInput): Promise<ReconcileOutput> {
+/**
+ * Resultado da conciliacao. Alem do relatorio, o historico pode PARAR a
+ * execucao antes da planilha: "Cancelar" no diálogo (FA-03) ou o mesmo
+ * arquivo ja importado (FA-04). Nos dois casos nada e gravado.
+ */
+export type ReconcileResult =
+  | ({ kind: "concluido" } & ReconcileOutput)
+  | { kind: "cancelado" }
+  | { kind: "mesmo-arquivo"; aviso: string; importadoEmData: string };
+
+/* ── historico de extratos (UC-02) ───────────────────────────────────── */
+
+/** Como o app conversa com o usuario e com o historico durante a conciliacao. */
+export interface HistoryHooks {
+  /** abre o historico (SQLite no Tauri, memoria no navegador); falha: ERR-09. */
+  open: () => Promise<StatementHistoryRepository>;
+  /** FA-02: chaves que ja existem; o usuario substitui ou cancela (CMP-02). */
+  decidirReimportacao: (conflitos: HistoryConflict[]) => Promise<HistoryDecision>;
+  /**
+   * FA-11: contas sem banco ou numero (ERR-08). Devolve banco e conta por
+   * `accountId`, ou `null` se o usuario desistiu (nada e gravado).
+   */
+  informarContas: (
+    pendencias: MissingAccount[],
+    mensagem: string,
+  ) => Promise<Record<string, AccountOverride> | null>;
+  /** ISO 8601 com fuso; padrao: agora, no fuso local. */
+  agora?: () => string;
+}
+
+/** O que o selo do relatorio mostra (CMP-04). */
+export type HistoryOutcome =
+  | {
+      kind: "registrado" | "substituido";
+      /** total do mes de cada competencia tocada (RN-05). */
+      totais: MonthTotal[];
+    }
+  | {
+      kind: "erro";
+      code: HistoricoMensagemCodigo;
+      /** a mensagem do contrato (05-erros.md). */
+      message: string;
+      /** so ERR-07 (CMP-04). */
+      podeTentarDeNovo: boolean;
+    }
+  | { kind: "nada-a-gravar" };
+
+/** Passos 2 a 4 de UC-02: o que fazer antes de gravar a planilha. */
+export type HistoryPreparation =
+  | { kind: "seguir"; plan: HistoryPlan; decisao?: HistoryDecision }
+  /** erro de validacao (FE-06 a FE-09): a planilha segue; o historico nao muda. */
+  | { kind: "seguir-com-erro"; outcome: HistoryOutcome }
+  | { kind: "cancelado" }
+  | { kind: "mesmo-arquivo"; aviso: string; importadoEmData: string };
+
+function erroOutcome(e: unknown): HistoryOutcome {
+  const code = codigoDoHistorico(e);
+  return {
+    kind: "erro",
+    code,
+    message: HISTORICO_MENSAGENS[code],
+    podeTentarDeNovo: podeTentarDeNovo(code),
+  };
+}
+
+/**
+ * UC-02 passos 2 a 4, antes da planilha: hash, registros, consulta e decisao.
+ *
+ * - ERR-10 a ERR-13, ERR-24, ERR-25: segue sem historico (FE-06 a FE-09).
+ * - ERR-08: pede banco e conta e monta de novo (FA-11); desistir = cancelado.
+ * - mesmo hash: para com o aviso (FA-04), sem abrir o diálogo.
+ * - chave existente: pergunta (FA-02); "cancelar" para (FA-03).
+ * - ERR-09 ao abrir ou consultar: SOBE (FE-05) — nada e gravado.
+ */
+export async function prepareHistory(
+  hooks: HistoryHooks,
+  arquivo: { bytes: Uint8Array; fileName: string; transactions: Transaction[]; strategy?: string | null },
+): Promise<HistoryPreparation> {
+  let hash: string;
+  try {
+    hash = await fileHash(arquivo.bytes);
+  } catch (e) {
+    return { kind: "seguir-com-erro", outcome: erroOutcome(e) };
+  }
+
+  const importedAt = (hooks.agora ?? agoraIsoComFuso)();
+  let overrides: Record<string, AccountOverride> | undefined;
+  let built: BuiltRecords;
+  for (;;) {
+    try {
+      built = buildStatementRecords({
+        transactions: arquivo.transactions,
+        fileName: arquivo.fileName,
+        fileHash: hash,
+        strategy: arquivo.strategy ?? null,
+        importedAt,
+        accountOverrides: overrides,
+      });
+    } catch (e) {
+      // banco ou conta digitados fora do formato: pergunta de novo (ERR-08)
+      if (overrides && isHistoricoError(e, "EXTRATO_SEM_CONTA")) {
+        const pendencias = pendenciasDasContasInformadas(arquivo.transactions, overrides);
+        const novos = await hooks.informarContas(pendencias, HISTORICO_MENSAGENS.EXTRATO_SEM_CONTA);
+        if (!novos) return { kind: "cancelado" };
+        overrides = { ...overrides, ...novos };
+        continue;
+      }
+      return { kind: "seguir-com-erro", outcome: erroOutcome(e) };
+    }
+    if (built.pendencias.length === 0) break;
+    const novos = await hooks.informarContas(built.pendencias, HISTORICO_MENSAGENS.EXTRATO_SEM_CONTA);
+    if (!novos) return { kind: "cancelado" };
+    overrides = { ...overrides, ...novos };
+  }
+
+  const repo = await hooks.open();
+  const plan = await planStatementHistory(repo, hash, built);
+  if (plan.kind === "mesmo-arquivo") {
+    return { kind: "mesmo-arquivo", aviso: plan.aviso, importadoEmData: plan.importadoEmData };
+  }
+  if (plan.conflitos.length > 0) {
+    const decisao = await hooks.decidirReimportacao(plan.conflitos);
+    if (decisao === "cancelar") return { kind: "cancelado" };
+    return { kind: "seguir", plan, decisao };
+  }
+  return { kind: "seguir", plan };
+}
+
+/** As contas que o usuario informou, para perguntar de novo quando vieram invalidas. */
+function pendenciasDasContasInformadas(
+  transactions: Transaction[],
+  overrides: Record<string, AccountOverride>,
+): MissingAccount[] {
+  const porConta = new Map<string, MissingAccount>();
+  for (const tx of transactions) {
+    if (!(tx.account.id in overrides)) continue;
+    const p = porConta.get(tx.account.id) ?? {
+      code: "EXTRATO_SEM_CONTA" as const,
+      accountId: tx.account.id,
+      accountLabel: tx.account.label,
+      competencias: [],
+    };
+    const comp = `${tx.date.year}-${String(tx.date.month).padStart(2, "0")}`;
+    if (!p.competencias.includes(comp)) p.competencias.push(comp);
+    porConta.set(tx.account.id, p);
+  }
+  return [...porConta.values()];
+}
+
+/**
+ * UC-02 passo 5 (depois da planilha): grava o plano e soma o total do mes de
+ * cada competencia tocada. Nunca lanca: o erro vira o estado `erro` do selo.
+ * Sem a decisao do diálogo, o caso de uso recusa a gravacao (ERR-14).
+ */
+export async function commitHistory(
+  open: () => Promise<StatementHistoryRepository>,
+  plan: HistoryPlan,
+  decisao?: HistoryDecision,
+): Promise<HistoryOutcome> {
+  let repo: StatementHistoryRepository;
+  try {
+    repo = await open();
+    const r = await commitStatementHistory(repo, plan, decisao);
+    if (r.kind === "nada-a-gravar") return { kind: "nada-a-gravar" };
+    if (r.kind !== "gravado") {
+      // "cancelado" e "mesmo-arquivo" param antes da planilha (prepareHistory)
+      throw new HistoricoError("REGISTRO_DUPLICADO", `gravacao do historico inesperada: ${r.kind}`);
+    }
+    const competencias = [...new Set([...r.inseridos, ...r.substituidos].map((k) => k.competencia))].sort();
+    const totais: MonthTotal[] = [];
+    for (const c of competencias) {
+      try {
+        totais.push(monthTotal(c, await repo.listByCompetence(c)));
+      } catch {
+        // gravado; so o total do mes nao veio — o historico mostra depois
+      }
+    }
+    return { kind: r.substituidos.length > 0 ? "substituido" : "registrado", totais };
+  } catch (e) {
+    return erroOutcome(e);
+  }
+}
+
+export async function reconcile(input: ReconcileInput): Promise<ReconcileResult> {
   const clock = new SystemClock();
   const emit = input.onProgress ?? (() => {});
   const client = new TauriAiClient();
@@ -181,6 +399,26 @@ export async function reconcile(input: ReconcileInput): Promise<ReconcileOutput>
   });
   const raw: RawStatement = { fileName: input.fileName, bytes: input.fileBytes };
   const allTx = (await parser.read(raw)).transactions;
+
+  // ── Historico, passos 2 a 4 de UC-02: ANTES da planilha ───────────────────
+  // A decisao do usuario (substituir ou cancelar) vem antes de qualquer
+  // escrita: "Cancelar" nao pode deixar planilha gerada (FA-03), e o mesmo
+  // arquivo nao gera nada (FA-04). Roda antes da categorizacao para nao gastar
+  // chamada de IA numa execucao que vai parar.
+  let historyPrep: HistoryPreparation | null = null;
+  if (input.historico) {
+    emit(0.69, "Consultando o histórico…");
+    historyPrep = await prepareHistory(input.historico, {
+      bytes: input.fileBytes,
+      fileName: input.fileName,
+      transactions: allTx,
+      strategy: (strategy as StrategyInfo).parserId,
+    });
+    if (historyPrep.kind === "cancelado") return { kind: "cancelado" };
+    if (historyPrep.kind === "mesmo-arquivo") {
+      return { kind: "mesmo-arquivo", aviso: historyPrep.aviso, importadoEmData: historyPrep.importadoEmData };
+    }
+  }
 
   // ── Estagio 4: categorizacao (prompt proprio, nunca derruba a conciliacao) ─
   //    4a regras do usuario → 4b agente de identidade → 4c regras da casa → 4d IA
@@ -257,6 +495,22 @@ export async function reconcile(input: ReconcileInput): Promise<ReconcileOutput>
   emit(0.96, "Ajustando o layout da planilha…");
   await writer.autofitAllSheets(layout, { onlyExpand: true });
 
+  // ── Historico, passo 5 de UC-02: DEPOIS da planilha ───────────────────────
+  let historico: HistoryOutcome | null = null;
+  let retryHistorico: (() => Promise<HistoryOutcome>) | null = null;
+  if (input.historico && historyPrep) {
+    if (historyPrep.kind === "seguir") {
+      emit(0.98, "Gravando histórico…");
+      const { plan, decisao } = historyPrep;
+      const open = input.historico.open;
+      const gravar = () => commitHistory(open, plan, decisao);
+      historico = await gravar();
+      retryHistorico = gravar;
+    } else if (historyPrep.kind === "seguir-com-erro") {
+      historico = historyPrep.outcome;
+    }
+  }
+
   emit(1, "Pronto");
 
   let cached: Uint8Array | null = null;
@@ -270,6 +524,7 @@ export async function reconcile(input: ReconcileInput): Promise<ReconcileOutput>
   };
 
   return {
+    kind: "concluido",
     report,
     dashboard,
     parsedCount: allTx.length,
@@ -281,6 +536,8 @@ export async function reconcile(input: ReconcileInput): Promise<ReconcileOutput>
     avisosCategoria,
     strategy,
     serialize,
+    historico,
+    retryHistorico,
   };
 }
 

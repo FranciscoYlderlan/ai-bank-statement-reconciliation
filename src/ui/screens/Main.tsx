@@ -9,9 +9,18 @@ import { DEFAULT_PROVIDERS } from "../../adapters/ai/providers";
 import { RulesPanel } from "../components/RulesPanel";
 import { regrasAtivas } from "../../domain/ruleSet";
 import { LegacyXlsError } from "../../adapters/parsers/hybrid";
+import { HistoricoError } from "../../domain/statementRecord";
+import { ReimportDialog } from "../components/ReimportDialog";
+import { mensagemDoHistorico } from "../historyMessages";
+import { AccountOverride, MissingAccount } from "../../application/statementHistory";
+import { HistorySeal } from "./Report";
 
 /** Traduz a categoria do erro de IA numa mensagem no tom da interface. */
-function friendlyError(e: unknown): { title: string; detail: string } {
+function friendlyError(e: unknown): { title: string; detail: string; historico?: boolean } {
+  // Erro do historico antes da planilha (ERR-09, FE-05): a mensagem do contrato.
+  if (e instanceof HistoricoError) {
+    return { title: "Histórico de extratos", detail: mensagemDoHistorico(e), historico: true };
+  }
   // Arquivo que nao da para ler nem direto nem por IA: a mensagem ja vem
   // pronta e diz o que fazer, entao nao vale reescreve-la aqui.
   if (e instanceof LegacyXlsError) {
@@ -46,8 +55,10 @@ export function Main() {
     preAnalise, carteira, sugestoes, motivoCarteira, analisando,
     salvandoRegras, regrasSalvas, erroRegras,
     setCarteira, salvarRegras, absorverRegrasAprendidas,
+    historyHooks, reimportacao, decidirReimportacao, contasPendentes, responderContas,
+    avisoMesmoArquivo, pararConciliacao, abrirHistorico,
   } = useStore();
-  const [error, setError] = useState<{ title: string; detail: string } | null>(null);
+  const [error, setError] = useState<{ title: string; detail: string; historico?: boolean } | null>(null);
   const novaDownload = useDownload();
 
   const provider = DEFAULT_PROVIDERS[aiConfig.provider];
@@ -71,8 +82,20 @@ export function Main() {
         googleSheetId: settings.googleSheetId,
         debug: settings.debugAiLogging,
         validarComIa: settings.validarComIa,
+        // historico de extratos (UC-02): o motor pergunta pelo diálogo (FA-02)
+        // e pelo pedido de banco e conta (FA-11) antes de gravar a planilha
+        historico: historyHooks(),
         onProgress: (value, label, parts) => setProgress(value, label, parts),
       });
+      // FA-03 e FA-04: nada gravado; volta a tela principal com os arquivos
+      if (res.kind === "cancelado") {
+        pararConciliacao(null);
+        return;
+      }
+      if (res.kind === "mesmo-arquivo") {
+        pararConciliacao(res.aviso);
+        return;
+      }
       // o resultado inteiro vai para o estado: alem do relatorio, o rastro de
       // QUEM decidiu cada categoria e as regras com os aliases que o agente de
       // identidade confirmou nesta execucao.
@@ -99,9 +122,15 @@ export function Main() {
           <span className="competence-tag">Importar</span>
           <h2 className="font-display text-2xl font-bold tracking-tight">Conciliar um extrato</h2>
         </div>
-        <Button variant="subtle" onClick={() => setScreen("onboarding")}>
-          ← Configuração inicial
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* NAV-04 */}
+          <Button variant="ghost" onClick={abrirHistorico} disabled={running}>
+            Histórico
+          </Button>
+          <Button variant="subtle" onClick={() => setScreen("onboarding")}>
+            ← Configuração inicial
+          </Button>
+        </div>
       </div>
 
       <Dropzone
@@ -126,10 +155,43 @@ export function Main() {
       {error && (
         <EmptyState tone="error" icon="⚠" title={error.title}>
           {error.detail}{" "}
-          <button onClick={openSettings} className="font-semibold text-cofre underline-offset-2 hover:underline">
-            Abrir Configurações
-          </button>
+          {!error.historico && (
+            <button onClick={openSettings} className="font-semibold text-cofre underline-offset-2 hover:underline">
+              Abrir Configurações
+            </button>
+          )}
         </EmptyState>
+      )}
+
+      {/* FA-04: o mesmo arquivo ja foi importado. Nada foi gravado, nem
+          historico nem planilha, entao nao ha relatorio: o selo (CMP-04,
+          estado desabilitado) aparece aqui. */}
+      {avisoMesmoArquivo && !running && (
+        <HistorySeal
+          historico={null}
+          avisoMesmoArquivo={avisoMesmoArquivo}
+          gravando={false}
+          onTentarDeNovo={() => {}}
+          onVerHistorico={abrirHistorico}
+        />
+      )}
+
+      {reimportacao && (
+        <ReimportDialog
+          conflicts={reimportacao.conflitos}
+          state={reimportacao.state}
+          onSubstituiu={() => decidirReimportacao("substituir")}
+          onCancelou={() => decidirReimportacao("cancelar")}
+        />
+      )}
+
+      {contasPendentes && (
+        <AccountPrompt
+          pendencias={contasPendentes.pendencias}
+          mensagem={contasPendentes.mensagem}
+          onConfirmar={(contas) => responderContas(contas)}
+          onCancelar={() => responderContas(null)}
+        />
       )}
 
       <Card className="p-4">
@@ -245,6 +307,121 @@ export function Main() {
           </p>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Bancos sugeridos no pedido de conta (o usuario tambem pode digitar outro). */
+const BANCOS_SUGERIDOS = ["pagbank", "stone", "itau", "ifood", "bradesco", "nubank", "santander", "caixa", "bb", "inter", "sicoob"];
+
+/**
+ * PEDIDO DE BANCO E CONTA (FA-11, ERR-08): o extrato nao trouxe banco ou numero
+ * de conta. O usuario escolhe ou digita os dois antes de gravar no historico.
+ * A validacao e a do dominio (ENT-02): valor fora do formato volta com a
+ * mesma mensagem.
+ */
+function AccountPrompt({
+  pendencias,
+  mensagem,
+  onConfirmar,
+  onCancelar,
+}: {
+  pendencias: MissingAccount[];
+  mensagem: string;
+  onConfirmar: (contas: Record<string, AccountOverride>) => void;
+  onCancelar: () => void;
+}) {
+  const [valores, setValores] = useState<Record<string, { banco: string; conta: string }>>(() =>
+    Object.fromEntries(pendencias.map((p) => [p.accountId, { banco: "", conta: "" }])),
+  );
+  const completo = pendencias.every((p) => {
+    const v = valores[p.accountId];
+    return v && v.banco.trim() !== "" && v.conta.trim() !== "";
+  });
+
+  function confirmar() {
+    if (!completo) return;
+    const contas: Record<string, AccountOverride> = {};
+    for (const p of pendencias) {
+      const v = valores[p.accountId];
+      contas[p.accountId] = {
+        banco: v.banco.trim().toLowerCase(),
+        conta: v.conta.replace(/\D/g, ""),
+        contaRotulo: p.accountLabel,
+      };
+    }
+    onConfirmar(contas);
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="conta-title"
+    >
+      <Card className="w-full max-w-lg space-y-4 p-6">
+        <div className="space-y-1">
+          <span className="competence-tag">Histórico</span>
+          <h2 id="conta-title" className="font-display text-xl font-bold tracking-tight text-ink">
+            Informe o banco e a conta
+          </h2>
+        </div>
+        <div role="alert" className="rounded-card border border-saida/30 bg-saida-soft p-3 text-sm text-saida">
+          {mensagem}
+        </div>
+        <datalist id="bancos-sugeridos">
+          {BANCOS_SUGERIDOS.map((b) => (
+            <option key={b} value={b} />
+          ))}
+        </datalist>
+        {pendencias.map((p) => (
+          <div key={p.accountId} className="space-y-2 rounded-card border border-line p-3">
+            <div className="text-xs text-ink-soft">
+              {p.accountLabel} · <span className="font-mono">{p.competencias.join(", ")}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1 text-xs font-semibold text-ink-soft">
+                <span>Banco</span>
+                <input
+                  list="bancos-sugeridos"
+                  aria-label={`Banco de ${p.accountLabel}`}
+                  className="w-full rounded-card border border-line bg-surface px-3 py-2 text-sm text-ink"
+                  value={valores[p.accountId]?.banco ?? ""}
+                  maxLength={40}
+                  onChange={(e) =>
+                    setValores({ ...valores, [p.accountId]: { ...valores[p.accountId], banco: e.target.value } })
+                  }
+                />
+              </label>
+              <label className="space-y-1 text-xs font-semibold text-ink-soft">
+                <span>Conta (só algarismos)</span>
+                <input
+                  inputMode="numeric"
+                  aria-label={`Conta de ${p.accountLabel}`}
+                  className="w-full rounded-card border border-line bg-surface px-3 py-2 font-mono text-sm text-ink"
+                  value={valores[p.accountId]?.conta ?? ""}
+                  maxLength={30}
+                  onChange={(e) =>
+                    setValores({
+                      ...valores,
+                      [p.accountId]: { ...valores[p.accountId], conta: e.target.value.replace(/\D/g, "") },
+                    })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+        ))}
+        <div className="flex flex-wrap justify-end gap-3">
+          <Button variant="ghost" onClick={onCancelar}>
+            Cancelar
+          </Button>
+          <Button variant="primary" onClick={confirmar} disabled={!completo}>
+            Gravar com esta conta
+          </Button>
+        </div>
+      </Card>
     </div>
   );
 }
