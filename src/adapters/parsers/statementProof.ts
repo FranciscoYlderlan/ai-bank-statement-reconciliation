@@ -140,6 +140,19 @@ export function recusaCadeiaDivergente(elos: number, detalhe: string): Recusa {
   );
 }
 
+/**
+ * ERR-16, soma total diferente (contrato M-07): "A soma dos lancamentos
+ * (R$ {soma}) nao fecha com o saldo final − inicial (R$ {diferenca}). A IA leu
+ * o arquivo." Valores em centavos, com sinal.
+ */
+export function recusaSomaTotalDivergente(somaCentavos: number, diferencaCentavos: number): Recusa {
+  return recusa(
+    "ERR-16",
+    `A soma dos lançamentos (${reais(somaCentavos)}) não fecha com o saldo final − inicial ` +
+      `(${reais(diferencaCentavos)}). A IA leu o arquivo.`,
+  );
+}
+
 /* ── agrupamento ────────────────────────────────────────────────────────── */
 
 /**
@@ -390,12 +403,10 @@ export function provarLeitura(entrada: EntradaProva): ResultadoProva {
   if (cadeia.divergencias > 0) {
     recusas.push(recusaCadeiaDivergente(cadeia.divergencias, cadeia.detalhes[0]));
   } else if (!somaConfere) {
-    // a soma total e um elo so: inicial -> final
     recusas.push(
-      recusaCadeiaDivergente(
-        1,
-        `a soma dos lançamentos (${reais(cadeia.somaLancamentos)}) não é saldo final − inicial ` +
-          `(${reais(cadeia.saldoFinalCalculado - cadeia.saldoInicialCalculado)})`,
+      recusaSomaTotalDivergente(
+        cadeia.somaLancamentos,
+        cadeia.saldoFinalCalculado - cadeia.saldoInicialCalculado,
       ),
     );
   }

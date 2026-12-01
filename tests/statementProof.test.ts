@@ -8,6 +8,7 @@ import {
   motivoRecusa,
   recusaAssinaturaAmbigua,
   recusaCadeiaDivergente,
+  recusaSomaTotalDivergente,
   CODIGOS_RECUSA,
   EntradaProva,
   ItemPorData,
@@ -209,16 +210,18 @@ describe("cada condicao de recusa devolve o seu codigo", () => {
         "A leitura direta não fechou o saldo em 2 elo(s), ex.: 02/08/2026: saldo R$ 1,00 não " +
         "confere com R$ 2,00. A IA leu o arquivo.",
     });
-    // soma total diferente de final - inicial: mesmo modelo, um elo
-    expect(
-      recusaCadeiaDivergente(
-        1,
-        "a soma dos lançamentos (R$ 10,00) não é saldo final − inicial (R$ 12,00)",
-      ).mensagem,
-    ).toBe(
-      "A leitura direta não fechou o saldo em 1 elo(s), ex.: a soma dos lançamentos (R$ 10,00) " +
-        "não é saldo final − inicial (R$ 12,00). A IA leu o arquivo.",
-    );
+  });
+
+  it("ERR-16: soma total diferente usa a mensagem propria do contrato (M-07)", () => {
+    expect(recusaSomaTotalDivergente(1000, 1200)).toEqual({
+      id: "ERR-16",
+      codigo: "LEITURA_CADEIA_DIVERGENTE",
+      mensagem:
+        "A soma dos lançamentos (R$ 10,00) não fecha com o saldo final − inicial (R$ 12,00). " +
+        "A IA leu o arquivo.",
+    });
+    expect(recusaSomaTotalDivergente(-123456, 0).mensagem).not.toContain("elo(s)");
+    expect(recusaSomaTotalDivergente(-123456, 0).mensagem).toContain("(-R$ 1.234,56)");
   });
 
   it("ERR-16: linha duplicada", () => {
