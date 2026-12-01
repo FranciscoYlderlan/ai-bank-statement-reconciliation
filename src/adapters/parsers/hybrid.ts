@@ -6,6 +6,9 @@ import { sniffFileKind, decodeText, StatementFileKind } from "./fileKind";
 import { parseCsv } from "./csvTable";
 import { readFirstSheet } from "./xlsxTable";
 import { PAGBANK_PARSER_ID, isPagBankStatement, parsePagBankPages } from "./pagbankPdf";
+import { IFOOD_PDF_PARSER } from "./ifoodPdf";
+import { STONE_PDF_PARSER } from "./stonePdf";
+import { ITAU_PDF_PARSER } from "./itauPdf";
 import {
   Recusa,
   ResultadoProva,
@@ -87,8 +90,7 @@ export interface ParserPdfBanco {
  * assinaturas: so uma pode casar (RN-07). Mais de uma → ERR-23; nenhuma → a
  * IA le o arquivo (FA-06). A ordem da lista nao muda o resultado.
  *
- * Os parsers do iFood, da Stone e do Itau (T3 a T5) entram AQUI, uma entrada
- * por banco, no ultimo commit da T6.
+ * Banco novo entra AQUI, uma entrada por banco, com a forma de `ParserPdfBanco`.
  */
 export const PARSERS_PDF: readonly ParserPdfBanco[] = [
   {
@@ -97,6 +99,9 @@ export const PARSERS_PDF: readonly ParserPdfBanco[] = [
     reconhece: (pages) => isPagBankStatement(pages),
     ler: (pages) => parsePagBankPages(pages),
   },
+  IFOOD_PDF_PARSER,
+  STONE_PDF_PARSER,
+  ITAU_PDF_PARSER,
 ];
 
 /** ERR-15 (FA-10): o PDF nao tem camada de texto. Nao e recusa da prova. */

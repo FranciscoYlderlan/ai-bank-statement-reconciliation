@@ -21,10 +21,11 @@ import { accountRefFor, shortInstitution } from "../src/domain/accountRef";
 /**
  * ROTEAMENTO DOS PDFs POR ASSINATURA (UC-04, passo 3; RN-07).
  *
- * Os parsers do iFood, da Stone e do Itau (T3 a T5) ainda nao existem. Aqui o
- * registro recebe parsers FALSOS, com assinatura e prova sinteticas, para
- * provar a regra do roteador: uma assinatura → o parser le e a prova decide;
- * mais de uma → ERR-23; nenhuma → IA (FA-06).
+ * Duas partes. Primeiro, o registro recebe parsers FALSOS, com assinatura e
+ * prova sinteticas, para provar a regra do roteador: uma assinatura → o parser
+ * le e a prova decide; mais de uma → ERR-23; nenhuma → IA (FA-06). Depois, o
+ * registro padrao (`PARSERS_PDF`) le as 4 fixtures reais anonimizadas (T1) e
+ * prova AC-21 a AC-32 pelo roteador, com IA falsa.
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -258,12 +259,12 @@ describe("registro padrao (PARSERS_PDF)", () => {
       "05/08/2026 Transferência Pix recebido PagSeguro Internet R$ 10,00",
     ].join("\n");
     for (const texto of [stone, ifood]) {
-      expect(PARSERS_PDF.filter((p) => p.reconhece([texto]))).toEqual([]);
-      const ai = fakeAi([]);
-      const { h, info } = roteador(PARSERS_PDF, [texto], ai);
+      const casaram = PARSERS_PDF.filter((p) => p.reconhece([texto])).map((p) => p.id);
+      expect(casaram).not.toContain(PAGBANK_PARSER_ID);
+      expect(casaram.length).toBeLessThanOrEqual(1);
+      const { h, info } = roteador(PARSERS_PDF, [texto], fakeAi([]));
       await h.parse(pdfRaw);
       expect(info()?.parserId).not.toBe(PAGBANK_PARSER_ID);
-      expect(ai.chamadas).toBe(1);
     }
   });
 
