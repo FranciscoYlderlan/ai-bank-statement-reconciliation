@@ -5,3 +5,9 @@ src-tauri/gen/
 *.log
 .DS_Store
 backups/
+
+# Dados reais: nunca versionar (fixtures da leitura determinística)
+.anonimizar-identidade.json
+*.pdf
+*_bruto.json
+*.bak
