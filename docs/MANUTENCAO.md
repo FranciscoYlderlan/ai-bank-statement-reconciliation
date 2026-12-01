@@ -625,8 +625,9 @@ em `StrategyInfo.reason`, com o código do catálogo no começo
 valor dos lançamentos do **primeiro elo** não é provado pela cadeia: o saldo
 daquele elo só estabelece o ponto de partida. A falta de uma linha ali é pega
 pela regra de linha não lida, e a evidência do relatório mostra esse limite. Do
-segundo elo em diante, todo lançamento está coberto. No iFood e no Itaú, o
-saldo inicial e o final declarados fecham também as duas pontas.
+segundo elo em diante, todo lançamento está coberto. O iFood também não declara
+saldo inicial, mas o saldo final do cabeçalho fecha a ponta final. No Itaú, o
+saldo anterior e o final declarados fecham as duas pontas.
 
 Uma diferença que vale saber: o parser direto transcreve a descrição **como o
 banco escreveu** (`Pix recebido - Bumba Acai`), enquanto a IA a reescreve no
@@ -739,18 +740,18 @@ encaixe lá precisa de `batchUpdate` com inserção de linhas.
 
 O defeito que chegou do cliente: **a planilha ignorou alguns registros**. O
 arquivo importado era o PDF, e o diagnóstico não estava no writer — estava na
-leitura. O PDF da Stone não tem caminho determinístico (§3.4), então ele vai
-para a IA, que transcreve **por página**: 20 páginas, uma chamada cada, e cada
+leitura. Naquela época, o PDF da Stone não tinha caminho determinístico, então
+ele ia para a IA, que transcreve **por página**: 20 páginas, uma chamada cada, e cada
 chamada é uma chance de o modelo pular uma linha. As redes de segurança pegam
 lançamento **a mais**; lançamento **a menos** é justamente o que elas não
 alcançam.
 
-O mesmo mês, porém, o banco oferece em quatro arquivos — e três deles **se
+O mesmo mês, porém, o banco oferece em quatro arquivos — e todos eles **se
 autoconferem**. Era o caminho barato que estava fechado:
 
 | arquivo | como estava | como está |
 |---|---|---|
-| PDF | IA (20 chamadas) | IA (20 chamadas) — sem prova, continua empírico |
+| PDF | IA (20 chamadas) | **leitura direta, provada** pelo saldo de cada linha (`stone-pdf`, §3.4) |
 | CSV | IA (blocos de 150 linhas) | **leitura direta, provada** |
 | XLS | IA recebendo **binário virado em lixo** | **leitura direta, provada** |
 | OFX | IA (blocos de 150 linhas) | **leitura direta, provada** |
@@ -856,11 +857,13 @@ linhas não-tarifa do CSV têm **as mesmas descrições** que os 277 lançamento
 OFX. Sobre esse conjunto, as regras da casa decidem **245 de 315** categorias
 sem uma única chamada de IA.
 
-**Limite conhecido:** o PDF da Stone continua na IA. Ele *poderia* sair de lá —
-o texto que o pdf.js produz tem colunas em posições fixas e um `SALDO` por
-lançamento que encadeia —, mas layout novo só ganha caminho determinístico com
-prova medida contra arquivo real, um de cada vez (§5). Enquanto isso, para o
-mesmo mês, **o CSV ou o XLS são a importação confiável**.
+**O PDF também saiu da IA.** O parser `stone-pdf` (§3.4) lê o texto que o
+pdf.js produz e prova a leitura pelo `SALDO` de cada lançamento: linhas de mesma
+data e mesmo saldo formam um grupo (a tarifa vem junto da venda), e a corrente
+de grupos fecha de ponta a ponta. Sobre a fixture anonimizada (65 páginas):
+898 lançamentos em 850 grupos, 48 com tarifa, zero rupturas. Os quatro formatos
+do mesmo mês são, agora, importações confiáveis. O PDF tem o mesmo limite do
+PagBank: sem saldo inicial declarado, o primeiro grupo só abre a corrente.
 
 ### 3.8 Duas leituras, e uma escolha defensável
 
@@ -889,7 +892,8 @@ modelo inventou" é a **prova** — e só uma das duas vias tem.
    lançamentos. A prova é verificável: qualquer pessoa refaz a aritmética e
    chega ao mesmo lugar. A leitura da IA é plausível, e plausível não se audita.
 2. **Determinístico RECUSADO (ou inexistente) → a IA assume.** É o
-   comportamento que sempre existiu, e é o que acontece hoje com o PDF da Stone.
+   comportamento que sempre existiu, e é o que acontece com um layout de PDF sem
+   parser, ou com um PDF cuja prova não fechou (§3.4).
 3. **As duas falhando → não há leitura**, e o erro diz por quê.
 
 E uma regra que vale para os três casos: **o resultado nunca é a união dos
@@ -1213,8 +1217,8 @@ cliente enviou — fora do `npm test`, porque os arquivos trazem nomes reais:
 - **OFX**: 277 de 277 registros declarados, nada sobrando; a soma líquida
   (R$ 552,73) bate com a variação do saldo declarado no extrato (R$ 870,04 −
   R$ 317,31), e as descrições são **as mesmas** das 277 linhas não-tarifa do CSV.
-- **PDF**: continua na IA, como esperado — nenhum parser determinístico o
-  reivindica.
+- **PDF**: continuou na IA, como esperado naquela fase — nenhum parser
+  determinístico o reivindicava. Hoje ele é lido pelo `stone-pdf` (§3.4).
 - Sobre esse conjunto, as **regras da casa** decidem 245 das 315 categorias sem
   uma única chamada de IA.
 
@@ -1264,14 +1268,11 @@ O comparativo completo, com a recomendação de qual formato usar, está em
 
 ## 5. Roadmap
 
-- **Parser determinístico para o PDF da Stone** — o próximo candidato, e agora
-  com prova à vista: o texto que o pdf.js entrega tem as colunas em posições
-  fixas (`DATA`/`TIPO`/`DESCRIÇÃO`/`VALOR`/`SALDO`/`CONTRAPARTE`, cujo x sai do
-  próprio cabeçalho) e cada lançamento traz o `SALDO` depois dele, que encadeia
-  de ponta a ponta — inclusive nas tarifas, que compartilham o saldo da venda a
-  que pertencem. Fechando a corrente, o PDF sai da IA e passa a valer a mesma
-  garantia do CSV. Regra de sempre: **um layout de cada vez, e só com
-  conferência medida contra arquivo real** (§3.4, §3.7).
+- **Próximo layout de PDF com parser determinístico.** PagBank, iFood, Stone e
+  Itaú já têm o seu (§3.4). Banco novo entra no registro `PARSERS_PDF`, com
+  assinatura de cabeçalho e prova pelo módulo comum. Regra de sempre: **um
+  layout de cada vez, e só com conferência medida contra arquivo real** (§3.4,
+  §3.7).
 - Passe de correção nas linhas **já gravadas** por versões anteriores, aplicando
   formato de data às células que saíram como número cru.
 - Alinhar a descrição do parser do **PagBank** ao padrão que a planilha pratica,
@@ -1320,11 +1321,11 @@ O comparativo completo, com a recomendação de qual formato usar, está em
   *Observações sobre a gravação* do relatório, mas a correção é manual — mexer
   numa linha que o usuário não mandou mexer é o que o contrato de escrita
   cirúrgica proíbe.
-- **O PDF da Stone continua na IA** — e é ele que o cliente vinha usando quando
-  relatou que "a planilha ignorou alguns registros" (§3.7). Enquanto não houver
-  parser com prova para esse layout, **importe o mês pelo CSV ou pelo XLS**: são
-  o mesmo extrato, lidos por código e conferidos linha a linha. Imagem e PDF
-  escaneado também seguem na IA, e ali ela é o caminho certo, não uma exceção.
+- **Só quatro layouts de PDF são lidos por código:** PagBank, iFood, Stone e
+  Itaú (§3.4). Qualquer outro PDF, ou um destes cuja prova não fechou, vai para
+  a IA lendo o arquivo inteiro, e o relatório mostra o motivo com o código do
+  catálogo. Imagem e PDF escaneado também seguem na IA, e ali ela é o caminho
+  certo, não uma exceção.
 - **O `.xls` ANTIGO (BIFF/OLE2) não é lido.** O que a Stone chama de `.xls` é um
   .xlsx e funciona; um `.xls` de verdade (salvo pelo Excel 97-2003) é
   reconhecido e **recusado com explicação** — abrir e salvar como `.xlsx`, ou
@@ -1351,8 +1352,11 @@ O comparativo completo, com a recomendação de qual formato usar, está em
   parser não viu, isso aparece como divergência e para por aí. Tratar a
   discordância como correção automática abriria a porta para o lançamento que o
   modelo inventou entrar na planilha sem nada que o barrasse.
-- **O primeiro dia do extrato não entra na conferência de saldo.** O saldo dele é
-  o primeiro elo da corrente e não tem com o que ser comparado (§3.4).
+- **Sem saldo inicial declarado, o primeiro elo não entra na conferência de
+  saldo.** É o caso do PagBank, da Stone e do iFood: o saldo do primeiro elo só
+  abre a corrente e não tem com o que ser comparado. No iFood, o saldo final
+  declarado fecha a outra ponta; no Itaú, o saldo anterior e o final declarados
+  fecham as duas (§3.4).
 - **Os dois caminhos de leitura escrevem a descrição de jeitos diferentes.** O
   parser direto transcreve o texto do banco; a IA o reescreve no padrão da
   planilha. Reimportar pelo outro caminho um extrato que já entrou pode gerar
