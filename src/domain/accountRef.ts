@@ -35,6 +35,11 @@ function slug(s: string): string {
     .replace(/(^-|-$)/g, "");
 }
 
+/** Banco digitado no formato do `banco` (ENT-02): sem acento, minusculas, hifen. */
+export function normalizeBanco(banco: string): string {
+  return slug(banco);
+}
+
 /** Prefixo curto e estavel da instituicao ("PagSeguro Internet S/A" -> "pagseguro"). */
 export function shortInstitution(instituicao: string): string {
   const low = instituicao.toLowerCase();

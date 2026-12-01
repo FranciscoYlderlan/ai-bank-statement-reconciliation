@@ -298,6 +298,9 @@ function pendenciasDasContasInformadas(
       accountId: tx.account.id,
       accountLabel: tx.account.label,
       competencias: [],
+      ...(overrides?.[tx.account.id]
+        ? { digitado: { banco: overrides[tx.account.id].banco, conta: overrides[tx.account.id].conta } }
+        : {}),
     };
     const comp = `${tx.date.year}-${String(tx.date.month).padStart(2, "0")}`;
     if (!p.competencias.includes(comp)) p.competencias.push(comp);

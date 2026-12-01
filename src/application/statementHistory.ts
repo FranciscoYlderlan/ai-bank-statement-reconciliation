@@ -45,6 +45,8 @@ export interface MissingAccount {
   accountId: string;
   accountLabel: string;
   competencias: string[];
+  /** banco e conta que o usuario ja digitou e vieram invalidos: o pedido reabre com eles. */
+  digitado?: { banco: string; conta: string };
 }
 
 export interface BuildRecordsInput {

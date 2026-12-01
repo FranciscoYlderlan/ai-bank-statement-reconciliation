@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { useStore } from "../src/ui/store";
 import { HistorySeal } from "../src/ui/screens/Report";
 import { History, HistoryPage } from "../src/ui/screens/History";
+import { Main } from "../src/ui/screens/Main";
 
 type SealProps = Parameters<typeof HistorySeal>[0];
 const seal = (p: SealProps) => createElement(HistorySeal, p);
@@ -234,5 +235,39 @@ describe("History (CMP-03 preenchido, UC-03 passo 3)", () => {
     const ultima = Array.from(linha.querySelectorAll("td")).at(-1)!;
     expect(ultima.textContent).toContain("15/08/2026");
     expect(ultima.textContent).toContain("substituído");
+  });
+});
+
+describe("B3: pedido de banco e conta (FA-11) na tela principal", () => {
+  const pend = { code: "EXTRATO_SEM_CONTA" as const, accountId: "conta", accountLabel: "Conta", competencias: ["2026-07"] };
+
+  function abrir(digitado?: { banco: string; conta: string }) {
+    const p = useStore.getState().historyHooks().informarContas(
+      [{ ...pend, ...(digitado ? { digitado } : {}) }],
+      HISTORICO_MENSAGENS.EXTRATO_SEM_CONTA,
+    );
+    render(createElement(Main));
+    return { p };
+  }
+
+  it.each([
+    ["Banco Inter", "banco-inter"],
+    ["itaú", "itau"],
+  ])("banco digitado '%s' vira '%s' antes de validar", async (digitado, esperado) => {
+    const { p } = abrir();
+    fireEvent.change(screen.getByLabelText("Banco de Conta"), { target: { value: digitado } });
+    fireEvent.change(screen.getByLabelText("Conta de Conta"), { target: { value: "123" } });
+    fireEvent.click(screen.getByText("Gravar com esta conta"));
+    const r = await p;
+    expect(r?.conta.banco).toBe(esperado);
+    expect(r?.conta.conta).toBe("123");
+  });
+
+  it("pedido reaberto mantem o banco e a conta digitados", async () => {
+    const { p } = abrir({ banco: "banco", conta: "99" });
+    expect((screen.getByLabelText("Banco de Conta") as HTMLInputElement).value).toBe("banco");
+    expect((screen.getByLabelText("Conta de Conta") as HTMLInputElement).value).toBe("99");
+    useStore.getState().responderContas(null);
+    expect(await p).toBeNull();
   });
 });

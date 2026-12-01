@@ -9,6 +9,7 @@ import { DEFAULT_PROVIDERS } from "../../adapters/ai/providers";
 import { RulesPanel } from "../components/RulesPanel";
 import { regrasAtivas } from "../../domain/ruleSet";
 import { LegacyXlsError } from "../../adapters/parsers/hybrid";
+import { normalizeBanco } from "../../domain/accountRef";
 import { HistoricoError } from "../../domain/statementRecord";
 import { ReimportDialog } from "../components/ReimportDialog";
 import { mensagemDoHistorico } from "../historyMessages";
@@ -332,11 +333,13 @@ function AccountPrompt({
   onCancelar: () => void;
 }) {
   const [valores, setValores] = useState<Record<string, { banco: string; conta: string }>>(() =>
-    Object.fromEntries(pendencias.map((p) => [p.accountId, { banco: "", conta: "" }])),
+    Object.fromEntries(
+      pendencias.map((p) => [p.accountId, { banco: p.digitado?.banco ?? "", conta: p.digitado?.conta ?? "" }]),
+    ),
   );
   const completo = pendencias.every((p) => {
     const v = valores[p.accountId];
-    return v && v.banco.trim() !== "" && v.conta.trim() !== "";
+    return v && normalizeBanco(v.banco) !== "" && v.conta.trim() !== "";
   });
 
   function confirmar() {
@@ -345,7 +348,7 @@ function AccountPrompt({
     for (const p of pendencias) {
       const v = valores[p.accountId];
       contas[p.accountId] = {
-        banco: v.banco.trim().toLowerCase(),
+        banco: normalizeBanco(v.banco),
         conta: v.conta.replace(/\D/g, ""),
         contaRotulo: p.accountLabel,
       };
