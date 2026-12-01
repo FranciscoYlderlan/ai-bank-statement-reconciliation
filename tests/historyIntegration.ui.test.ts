@@ -4,6 +4,7 @@ import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { createElement } from "react";
 import { useStore } from "../src/ui/store";
 import { HistorySeal } from "../src/ui/screens/Report";
+import { History, HistoryPage } from "../src/ui/screens/History";
 
 type SealProps = Parameters<typeof HistorySeal>[0];
 const seal = (p: SealProps) => createElement(HistorySeal, p);
@@ -187,5 +188,51 @@ describe("HistorySeal (CMP-04)", () => {
     expect(screen.getByText("Este arquivo já foi importado em 02/09/2026")).toBeTruthy();
     expect(screen.getByText("Ver histórico")).toBeTruthy();
     expect(screen.queryByText("Tentar de novo")).toBeNull();
+  });
+});
+
+describe("History (CMP-03 preenchido, UC-03 passo 3)", () => {
+  const noop = () => {};
+  const pagina = (registros: StatementRecord[]): HistoryPage => ({
+    competencias: ["2026-07"],
+    competencia: "2026-07",
+    registros,
+    total: { entradaCentavos: 100000, saidaCentavos: 0, liquidoCentavos: 100000 },
+  });
+  const renderHistory = (registros: StatementRecord[]) =>
+    render(
+      createElement(History, {
+        load: async () => pagina(registros),
+        mensagemDeErro: () => "erro",
+        onVoltou: noop,
+      }),
+    );
+
+  it("mostra as colunas Quantidade e Substituído em, com '—' quando nulo", async () => {
+    renderHistory([REG]);
+    expect(await screen.findByText("Quantidade")).toBeTruthy();
+    expect(screen.getByText("Substituído em")).toBeTruthy();
+    const linha = screen.getByText("a.csv").closest("tr")!;
+    const celulas = Array.from(linha.querySelectorAll("td")).map((td) => td.textContent);
+    expect(celulas).toEqual([
+      "pagbank",
+      "PagBank - Conta 123",
+      "01/07/2026 a 31/07/2026",
+      expect.stringMatching(/1\.000,00/),
+      expect.stringMatching(/0,00/),
+      expect.stringMatching(/1\.000,00/),
+      "3",
+      "a.csv",
+      "01/08/2026",
+      "—",
+    ]);
+  });
+
+  it("mostra a data de substituicao quando o registro foi substituido", async () => {
+    renderHistory([{ ...REG, substituidoEm: "2026-08-15T09:30:00-03:00" } as StatementRecord]);
+    const linha = (await screen.findByText("a.csv")).closest("tr")!;
+    const ultima = Array.from(linha.querySelectorAll("td")).at(-1)!;
+    expect(ultima.textContent).toContain("15/08/2026");
+    expect(ultima.textContent).toContain("substituído");
   });
 });
