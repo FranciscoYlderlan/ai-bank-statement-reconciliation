@@ -5,13 +5,14 @@ import { arbitrar, LeituraCandidata, ResultadoArbitrado, Cruzamento, NivelConfia
 import { sniffFileKind, decodeText, StatementFileKind } from "./fileKind";
 import { parseCsv } from "./csvTable";
 import { readFirstSheet } from "./xlsxTable";
+import { PAGBANK_PARSER_ID, isPagBankStatement, parsePagBankPages } from "./pagbankPdf";
 import {
-  PAGBANK_PARSER_ID,
-  isPagBankStatement,
-  isTrustworthy as pagbankConfere,
-  parsePagBankPages,
-  rejectionReason as pagbankMotivo,
-} from "./pagbankPdf";
+  Recusa,
+  ResultadoProva,
+  leituraAceita,
+  motivoRecusa,
+  recusaAssinaturaAmbigua,
+} from "./statementProof";
 import {
   TABULAR_PARSER_ID,
   isTabularStatement,
@@ -53,6 +54,101 @@ import {
  * extensao: o extrato que a Stone chama de `.xls` e, por dentro, um .xlsx.
  */
 
+/* ── parsers de PDF por banco (UC-04) ───────────────────────────────────── */
+
+/**
+ * O que um parser de PDF por banco entrega ao roteador. A prova vem do modulo
+ * comum (`statementProof.ts`, ENT-04): o roteador aceita a leitura por ela, e
+ * nenhum parser decide o proprio aceite.
+ */
+export interface LeituraPdfBanco {
+  transactions: Transaction[];
+  prova: ResultadoProva;
+}
+
+/**
+ * Um parser de PDF no registro do roteador. Cada banco segue o molde do
+ * `pagbankPdf.ts` (`isXStatement`, `parseXPages`, `X_PARSER_ID`) e entra aqui
+ * por uma entrada de `PARSERS_PDF`.
+ */
+export interface ParserPdfBanco {
+  /** id do parser (ENT-03 `parserId`), ex.: "pagbank-pdf". */
+  id: string;
+  /** nome do banco, para o rotulo e para a frase do ERR-23. */
+  banco: string;
+  /** assinatura do cabecalho (RN-07). Recebe o texto por pagina. */
+  reconhece(pages: string[]): boolean;
+  /** le o texto e devolve as transacoes com a prova. */
+  ler(pages: string[]): LeituraPdfBanco;
+}
+
+/**
+ * REGISTRO DOS PARSERS DE PDF — ponto unico. O roteador testa TODAS as
+ * assinaturas: so uma pode casar (RN-07). Mais de uma → ERR-23; nenhuma → a
+ * IA le o arquivo (FA-06). A ordem da lista nao muda o resultado.
+ *
+ * Os parsers do iFood, da Stone e do Itau (T3 a T5) entram AQUI, uma entrada
+ * por banco, no ultimo commit da T6.
+ */
+export const PARSERS_PDF: readonly ParserPdfBanco[] = [
+  {
+    id: PAGBANK_PARSER_ID,
+    banco: "PagBank",
+    reconhece: (pages) => isPagBankStatement(pages),
+    ler: (pages) => parsePagBankPages(pages),
+  },
+];
+
+/** ERR-15 (FA-10): o PDF nao tem camada de texto. Nao e recusa da prova. */
+export const CODIGO_PDF_SEM_TEXTO = "LEITURA_PDF_SEM_TEXTO" as const;
+const RECUSA_PDF_SEM_TEXTO = {
+  codigo: CODIGO_PDF_SEM_TEXTO,
+  mensagem: "O PDF não tem texto legível. A IA leu o arquivo como imagem.",
+};
+
+/** Texto do motivo em `StrategyInfo.reason`: o codigo no comeco, depois a frase. */
+export function textoRecusa(r: {
+  codigo: Recusa["codigo"] | typeof CODIGO_PDF_SEM_TEXTO;
+  mensagem: string;
+}): string {
+  return `${r.codigo}: ${r.mensagem}`;
+}
+
+function rotuloPdf(banco: string): string {
+  return `Leitura direta (${banco} · PDF)`;
+}
+
+function reais(centavos: number): string {
+  const sinal = centavos < 0 ? "-" : "";
+  const abs = Math.abs(centavos);
+  const inteiro = Math.floor(abs / 100)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${sinal}R$ ${inteiro},${(abs % 100).toString().padStart(2, "0")}`;
+}
+
+/** A evidencia da prova fechada, em frases prontas para o relatorio. */
+function evidenciaDaProva(l: LeituraPdfBanco): string[] {
+  const p = l.prova.prova;
+  const ev = [
+    `${l.transactions.length} lançamentos lidos linha a linha do texto do PDF` +
+      (l.prova.ordem ? `, em ordem ${l.prova.ordem} (detectada pelo saldo).` : "."),
+    `A cadeia de saldo fechou em ${p.elosConferidos} elo(s) conferíveis, sem divergência.`,
+    `A soma dos lançamentos (${reais(p.somaLancamentos)}) é igual ao saldo final menos o inicial.`,
+    `Nenhuma linha da tabela ficou sem interpretação.`,
+  ];
+  if (p.saldoInicialDeclarado !== null || p.saldoFinalDeclarado !== null) {
+    ev.push(`O saldo declarado no extrato bate com o calculado.`);
+  }
+  if (p.primeiroEloSemSaldoAnterior) {
+    ev.push(
+      `O extrato não declara saldo inicial: o valor dos lançamentos do primeiro dia não é provado pela cadeia.`,
+    );
+  }
+  return ev;
+}
+
+
 /** Como o arquivo acabou sendo lido — vai para o log e para o relatorio. */
 export interface StrategyInfo {
   kind: "deterministic" | "ai";
@@ -60,7 +156,10 @@ export interface StrategyInfo {
   parserId: string;
   /** rotulo curto para a UI. */
   label: string;
-  /** por que o deterministico foi recusado (so quando caiu para a IA). */
+  /**
+   * por que o deterministico foi recusado (so quando caiu para a IA). Nos PDFs,
+   * comeca pelo codigo do catalogo: `LEITURA_...: frase` (05-erros.md).
+   */
   reason?: string;
   /**
    * Observacoes da LEITURA que o usuario precisa saber e que nao sao erro —
@@ -113,6 +212,11 @@ export interface HybridParserDeps {
    */
   validacaoIa?: { ativa: boolean; blocosDeAmostra?: number };
   logger?: Pick<Console, "log" | "warn">;
+  /**
+   * Os parsers de PDF por banco. Padrao: `PARSERS_PDF`. So os testes trocam a
+   * lista, para provar o roteamento com assinaturas falsas.
+   */
+  parsersPdf?: readonly ParserPdfBanco[];
 }
 
 /**
@@ -247,39 +351,58 @@ export class HybridStatementParser implements StatementParser {
     };
   }
 
-  /** PDF: hoje so o PagBank/PagSeguro se autoconfere (§3.4 do README). */
+  /**
+   * PDF: testa a assinatura de TODOS os parsers do registro (UC-04, passo 3).
+   *   - nenhuma casa → null, sem motivo: a IA le (FA-06);
+   *   - mais de uma casa → ERR-23: a IA le (FA-08);
+   *   - uma casa → o parser le, e a prova decide (FA-07 quando nao fecha).
+   * Sem texto no PDF → ERR-15: a IA le o PDF como documento (FA-10).
+   */
   private async tryPdf(raw: RawStatement): Promise<Transaction[] | null> {
     let pages: string[];
     try {
       pages = await this.deps.pdfText.extractPages(raw.bytes);
     } catch {
-      return null; // PDF escaneado ou ilegivel: caso classico de IA
+      // PDF escaneado ou ilegivel: caso classico de IA
+      this.ultimaRecusa = textoRecusa(RECUSA_PDF_SEM_TEXTO);
+      return null;
     }
-    const texto = pages.join("\n");
-    if (texto.trim().length === 0) return null;
+    if (pages.join("\n").trim().length === 0) {
+      this.ultimaRecusa = textoRecusa(RECUSA_PDF_SEM_TEXTO);
+      return null;
+    }
 
     // A extracao de texto nao pode ter consumido os bytes do usuario: quem le o
     // arquivo depois (a IA, em modo documento) precisa deles inteiros.
     assertBytesUsaveis(raw);
 
-    if (!isPagBankStatement(texto)) return null;
-    this.ultimoParser = { id: PAGBANK_PARSER_ID, label: "Leitura direta (PagBank · PDF)" };
-    const r = parsePagBankPages(pages);
-    if (pagbankConfere(r)) {
-      this.ultimaEvidencia = [
-        `${r.transactions.length} lançamentos lidos linha a linha do texto do PDF.`,
-        `A cadeia de "Saldo do dia" fechou em ${r.audit.conferidos} dia(s) conferíveis, sem divergência.`,
-        `Nenhuma linha da tabela ficou sem interpretação.`,
-      ];
-      this.log.log(
-        `[parser] PagBank lido de forma determinística: ${r.transactions.length} lançamentos, ` +
-          `${r.audit.conferidos} dia(s) conferidos pela cadeia de saldo.`,
+    const registro = this.deps.parsersPdf ?? PARSERS_PDF;
+    const casaram = registro.filter((p) => p.reconhece(pages));
+    if (casaram.length === 0) return null;
+    if (casaram.length > 1) {
+      const bancos = casaram.map((p) => p.banco);
+      this.ultimaRecusa = textoRecusa(recusaAssinaturaAmbigua(bancos));
+      this.log.warn(
+        `[parser] o PDF casa com mais de uma assinatura (${bancos.join(", ")}); passando para a IA.`,
       );
-      return r.transactions;
+      return null;
     }
-    this.ultimaRecusa = pagbankMotivo(r) ?? "leitura direta não confirmada";
+
+    const parser = casaram[0];
+    this.ultimoParser = { id: parser.id, label: rotuloPdf(parser.banco) };
+    const leitura = parser.ler(pages);
+    if (leituraAceita(leitura.prova)) {
+      this.ultimaEvidencia = evidenciaDaProva(leitura);
+      this.log.log(
+        `[parser] ${parser.banco} lido de forma determinística: ${leitura.transactions.length} lançamentos, ` +
+          `${leitura.prova.prova.elosConferidos} elo(s) conferidos pela cadeia de saldo.`,
+      );
+      return leitura.transactions;
+    }
+    const recusa = motivoRecusa(leitura.prova);
+    this.ultimaRecusa = recusa ? textoRecusa(recusa) : "leitura direta não confirmada";
     this.log.warn(
-      `[parser] leitura direta do PagBank recusada (${this.ultimaRecusa}); passando para a IA.`,
+      `[parser] leitura direta do ${parser.banco} recusada (${this.ultimaRecusa}); passando para a IA.`,
     );
     return null;
   }
