@@ -171,6 +171,60 @@ describe("ENT-02 — hashArquivo (ERR-13, AC-15)", () => {
   });
 });
 
+describe("ENT-02 — contaRotulo e nomeArquivo (ERR-24)", () => {
+  it("aceita os limites: rotulo de 1 e 120, nome de 1 e 255", () => {
+    expect(invalido({ contaRotulo: "x" })).toBe("sem erro");
+    expect(invalido({ contaRotulo: "x".repeat(120) })).toBe("sem erro");
+    expect(invalido({ nomeArquivo: "a" })).toBe("sem erro");
+    expect(invalido({ nomeArquivo: "a".repeat(251) + ".pdf" })).toBe("sem erro");
+  });
+
+  it.each([
+    ["contaRotulo vazio", { contaRotulo: "" }],
+    ["contaRotulo com 121 caracteres", { contaRotulo: "x".repeat(121) }],
+    ["contaRotulo ausente", { contaRotulo: undefined as unknown as string }],
+    ["nomeArquivo vazio", { nomeArquivo: "" }],
+    ["nomeArquivo com 256 caracteres", { nomeArquivo: "a".repeat(252) + ".pdf" }],
+    ["nomeArquivo com barra", { nomeArquivo: "pasta/extrato.pdf" }],
+    ["nomeArquivo com contrabarra", { nomeArquivo: "C:\\extratos\\extrato.pdf" }],
+    ["nomeArquivo ausente", { nomeArquivo: undefined as unknown as string }],
+  ])("%s -> REGISTRO_TEXTO_INVALIDO", (_n, over) => {
+    expect(invalido(over)).toBe("REGISTRO_TEXTO_INVALIDO");
+  });
+});
+
+describe("ENT-02 — importadoEm e substituidoEm (ERR-25)", () => {
+  it.each([
+    ["fuso -03:00", "2026-08-14T09:00:00-03:00"],
+    ["Z com milissegundos (Date.toISOString)", "2026-08-14T12:00:00.000Z"],
+    ["sem segundos", "2026-08-14T09:00+05:30"],
+  ])("importadoEm %s -> sem erro", (_n, importadoEm) => {
+    expect(invalido({ importadoEm })).toBe("sem erro");
+  });
+
+  it.each([
+    ["sem fuso", "2026-08-14T09:00:00"],
+    ["so a data", "2026-08-14"],
+    ["formato brasileiro", "14/08/2026 09:00"],
+    ["dia inexistente", "2026-02-30T09:00:00Z"],
+    ["hora 24", "2026-08-14T24:00:00Z"],
+    ["minuto 60", "2026-08-14T09:60:00Z"],
+    ["fuso sem dois pontos", "2026-08-14T09:00:00-0300"],
+    ["vazio", ""],
+  ])("importadoEm %s -> REGISTRO_DATA_INVALIDA", (_n, importadoEm) => {
+    expect(invalido({ importadoEm })).toBe("REGISTRO_DATA_INVALIDA");
+  });
+
+  it("substituidoEm nulo ou valido passa; fora do ISO com fuso -> REGISTRO_DATA_INVALIDA", () => {
+    const comSub = (substituidoEm: string | null) =>
+      codeOf(() => validateStatementRecord({ ...rec(), substituidoEm }));
+    expect(comSub(null)).toBe("sem erro");
+    expect(comSub("2026-09-01T08:00:00-03:00")).toBe("sem erro");
+    expect(comSub("2026-09-01T08:00:00")).toBe("REGISTRO_DATA_INVALIDA");
+    expect(comSub("ontem")).toBe("REGISTRO_DATA_INVALIDA");
+  });
+});
+
 describe("ENT-02 — derivados e chave", () => {
   it("liquidoCentavos = entradas - saidas", () => {
     expect(liquidoCentavos(rec())).toBe(75000);

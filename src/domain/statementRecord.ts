@@ -8,7 +8,7 @@
  * cada violacao tem o seu codigo de erro do contrato (05-erros.md).
  */
 
-/** Codigos de erro do historico (ERR-07 a ERR-14). */
+/** Codigos de erro do historico (ERR-07 a ERR-14, ERR-24 e ERR-25). */
 export type HistoricoErrorCode =
   | "HISTORICO_FALHA_GRAVAR" // ERR-07
   | "EXTRATO_SEM_CONTA" // ERR-08
@@ -17,7 +17,9 @@ export type HistoricoErrorCode =
   | "PERIODO_INVALIDO" // ERR-11
   | "TOTAL_INVALIDO" // ERR-12
   | "HASH_INVALIDO" // ERR-13
-  | "REGISTRO_DUPLICADO"; // ERR-14
+  | "REGISTRO_DUPLICADO" // ERR-14
+  | "REGISTRO_TEXTO_INVALIDO" // ERR-24
+  | "REGISTRO_DATA_INVALIDA"; // ERR-25
 
 /**
  * Erro do historico. `code` e o codigo do ERR; a tela traduz o codigo na
@@ -118,6 +120,9 @@ const DIGITOS = /^[0-9]+$/;
 const COMPETENCIA = /^(\d{4})-(\d{2})$/;
 const DATA = /^(\d{4})-(\d{2})-(\d{2})$/;
 const HASH = /^[0-9a-f]{64}$/;
+/** ISO 8601 com data, hora e fuso obrigatorio (Z ou +-HH:MM). */
+const DATA_HORA_FUSO =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-](\d{2}):(\d{2}))$/;
 
 function fail(code: HistoricoErrorCode, msg: string): never {
   throw new HistoricoError(code, msg);
@@ -146,6 +151,25 @@ function isValidDate(d: unknown): d is string {
   return dia <= diasNoMes;
 }
 
+/** Data e hora em ISO 8601 com fuso, com data e hora reais? (ERR-25) */
+export function isValidIsoDateTime(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  const m = DATA_HORA_FUSO.exec(v);
+  if (!m) return false;
+  if (!isValidDate(`${m[1]}-${m[2]}-${m[3]}`)) return false;
+  const hora = Number(m[4]);
+  const minuto = Number(m[5]);
+  const segundo = m[6] === undefined ? 0 : Number(m[6]);
+  if (hora > 23 || minuto > 59 || segundo > 59) return false;
+  if (m[7] !== "Z" && (Number(m[8]) > 23 || Number(m[9]) > 59)) return false;
+  return true;
+}
+
+/** Texto de 1 a `max` caracteres? */
+function isTextInRange(v: unknown, max: number): v is string {
+  return typeof v === "string" && v.length >= 1 && v.length <= max;
+}
+
 export function isValidFileHash(h: unknown): h is string {
   return typeof h === "string" && HASH.test(h);
 }
@@ -157,10 +181,14 @@ function isNonNegativeInt(n: unknown): n is number {
 /**
  * Valida um registro contra ENT-02 e devolve o proprio registro. Lanca
  * `HistoricoError` com o codigo da PRIMEIRA violacao, na ordem da tabela de
- * campos: banco/conta (ERR-08), competencia (ERR-10), periodo (ERR-11),
- * totais e quantidade (ERR-12), hash (ERR-13).
+ * campos: banco/conta (ERR-08), contaRotulo (ERR-24), competencia (ERR-10),
+ * periodo (ERR-11), totais e quantidade (ERR-12), hash (ERR-13), nomeArquivo
+ * (ERR-24), importadoEm e substituidoEm (ERR-25). `substituidoEm` so e
+ * conferido quando o objeto o traz e ele nao e nulo.
  */
-export function validateStatementRecord<T extends StatementRecordInput>(r: T): T {
+export function validateStatementRecord<
+  T extends StatementRecordInput & { substituidoEm?: string | null },
+>(r: T): T {
   // banco: 1-40, kebab-case, diferente de "conta" (ERR-08)
   if (
     typeof r.banco !== "string" ||
@@ -179,6 +207,10 @@ export function validateStatementRecord<T extends StatementRecordInput>(r: T): T
     !DIGITOS.test(r.conta)
   ) {
     fail("EXTRATO_SEM_CONTA", `conta invalida: ${JSON.stringify(r.conta)}`);
+  }
+  // contaRotulo: 1-120 (ERR-24)
+  if (!isTextInRange(r.contaRotulo, 120)) {
+    fail("REGISTRO_TEXTO_INVALIDO", `contaRotulo invalido: ${JSON.stringify(r.contaRotulo)}`);
   }
   // competencia (ERR-10)
   if (!isValidCompetencia(r.competencia)) {
@@ -207,6 +239,17 @@ export function validateStatementRecord<T extends StatementRecordInput>(r: T): T
   // hash (ERR-13)
   if (!isValidFileHash(r.hashArquivo)) {
     fail("HASH_INVALIDO", `hashArquivo invalido: ${JSON.stringify(r.hashArquivo)}`);
+  }
+  // nomeArquivo: 1-255, sem caminho (ERR-24)
+  if (!isTextInRange(r.nomeArquivo, 255) || /[\\/]/.test(r.nomeArquivo)) {
+    fail("REGISTRO_TEXTO_INVALIDO", `nomeArquivo invalido: ${JSON.stringify(r.nomeArquivo)}`);
+  }
+  // importadoEm e substituidoEm: ISO 8601 com fuso (ERR-25)
+  if (!isValidIsoDateTime(r.importadoEm)) {
+    fail("REGISTRO_DATA_INVALIDA", `importadoEm invalido: ${JSON.stringify(r.importadoEm)}`);
+  }
+  if (r.substituidoEm != null && !isValidIsoDateTime(r.substituidoEm)) {
+    fail("REGISTRO_DATA_INVALIDA", `substituidoEm invalido: ${JSON.stringify(r.substituidoEm)}`);
   }
   return r;
 }
