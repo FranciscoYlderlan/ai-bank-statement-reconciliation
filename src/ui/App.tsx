@@ -3,10 +3,16 @@ import { Onboarding } from "./screens/Onboarding";
 import { Main } from "./screens/Main";
 import { Report } from "./screens/Report";
 import { Settings } from "./screens/Settings";
+import { History } from "./screens/History";
+import { historyPageLoader, openHistory } from "./historyLedger";
+import { mensagemDoHistorico } from "./historyMessages";
 
+/** Carga da tela do historico: estavel entre renders (o `History` depende dela). */
+const carregarHistorico = historyPageLoader(openHistory);
 export function App() {
   const screen = useStore((s) => s.screen);
   const openSettings = useStore((s) => s.openSettings);
+  const fecharHistorico = useStore((s) => s.fecharHistorico);
 
   return (
     <div className="flex min-h-full flex-col bg-bg text-ink">
@@ -41,6 +47,9 @@ export function App() {
         {screen === "main" && <Main />}
         {screen === "report" && <Report />}
         {screen === "settings" && <Settings />}
+        {screen === "history" && (
+          <History load={carregarHistorico} mensagemDeErro={mensagemDoHistorico} onVoltou={fecharHistorico} />
+        )}
       </main>
     </div>
   );

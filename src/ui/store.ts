@@ -14,7 +14,22 @@ import { TauriAiClient } from "../adapters/ai/tauriAiClient";
 import { FileRulesRepository } from "../adapters/repo/rulesRepository";
 import { createTextStore } from "../adapters/tauri/tauriTextStore";
 import { agoraIso } from "./ids";
-import { Screen, aoClicarNaEngrenagem, aoFecharSettings } from "./navigation";
+import {
+  OrigemHistorico,
+  Screen,
+  aoAbrirHistorico,
+  aoClicarNaEngrenagem,
+  aoFecharHistorico,
+  aoFecharSettings,
+} from "./navigation";
+import type { HistoryHooks, HistoryOutcome, ReconcileOutput } from "./engine";
+import { openHistory } from "./historyLedger";
+import type { ReimportConflict, ReimportDialogState } from "./components/ReimportDialog";
+import type {
+  AccountOverride,
+  HistoryDecision,
+  MissingAccount,
+} from "../application/statementHistory";
 import { DEFAULT_PROVIDERS, resolveModel } from "../adapters/ai/providers";
 import {
   PersistedSettings,
@@ -43,6 +58,8 @@ interface AppState {
   screen: Screen;
   /** de onde o usuario veio, p/ o botao "voltar" das Configuracoes. */
   returnTo: Screen;
+  /** de onde o historico foi aberto, p/ o "Voltar" dele (NAV-06). */
+  historyReturnTo: OrigemHistorico;
 
   // planilha local + extrato em memoria
   xlsxName: string | null;
@@ -81,6 +98,20 @@ interface AppState {
   /** como o extrato foi lido nesta execução (leitura direta x IA). */
   strategy: StrategyInfo | null;
 
+  /* ── histórico de extratos (UC-02, CMP-02, CMP-04) ──────────────────── */
+  /** o selo do relatório (CMP-04); nulo = estado `vazio`. */
+  historico: HistoryOutcome | null;
+  /** "Gravando histórico…" do selo, durante o "Tentar de novo". */
+  gravandoHistorico: boolean;
+  /** só a gravação do histórico, com o mesmo plano (ERR-07). */
+  retryHistorico: (() => Promise<HistoryOutcome>) | null;
+  /** o diálogo de reimportação aberto (FA-02); nulo = fechado. */
+  reimportacao: { conflitos: ReimportConflict[]; state: ReimportDialogState } | null;
+  /** o pedido de banco e conta aberto (FA-11); nulo = fechado. */
+  contasPendentes: { pendencias: MissingAccount[]; mensagem: string } | null;
+  /** aviso de FA-04 na tela principal: o arquivo já foi importado. */
+  avisoMesmoArquivo: string | null;
+
   /* ── regras do usuário (pré-análise da planilha) ────────────────────── */
   /** resultado da pré-análise: perfil, impressão, arquivo de regras, sugestões. */
   preAnalise: PreAnalise | null;
@@ -102,6 +133,20 @@ interface AppState {
   openSettings: () => void;
   /** o "← Voltar" das Configurações. Nunca deixa o usuário preso. */
   fecharSettings: () => void;
+  /** "Histórico" na tela principal (NAV-04) ou "Ver histórico" no relatório (NAV-05). */
+  abrirHistorico: () => void;
+  /** o "← Voltar" do histórico: volta à origem (NAV-06). */
+  fecharHistorico: () => void;
+  /** as funções que o motor usa para perguntar ao usuário durante a conciliação. */
+  historyHooks: () => HistoryHooks;
+  /** resposta do diálogo de reimportação (CMP-02). */
+  decidirReimportacao: (d: HistoryDecision) => void;
+  /** resposta do pedido de banco e conta (FA-11); `null` = desistiu. */
+  responderContas: (contas: Record<string, AccountOverride> | null) => void;
+  /** "Tentar de novo" do selo (só ERR-07): grava só o histórico. */
+  tentarHistoricoDeNovo: () => Promise<void>;
+  /** a conciliação parou antes da planilha (FA-03 ou FA-04): volta à tela principal. */
+  pararConciliacao: (avisoMesmoArquivo: string | null) => void;
   setActiveProvider: (p: AiProviderId) => void;
   setProviderModel: (p: AiProviderId, model: string) => void;
   setGoogleAccount: (email: string | null) => void;
@@ -137,6 +182,8 @@ interface AppState {
     avisosCategoria: string[];
     regras: UserRule[];
     strategy: StrategyInfo;
+    historico?: ReconcileOutput["historico"];
+    retryHistorico?: ReconcileOutput["retryHistorico"];
   }) => void;
 }
 
@@ -148,6 +195,14 @@ const initialSettings = loadSettings();
  * a tela poder ser desenvolvida sem subir o backend nativo.
  */
 let repo: FileRulesRepository | null = null;
+
+/**
+ * As respostas que o motor espera do usuario (diálogo e pedido de conta). Ficam
+ * fora do estado do zustand: sao funcoes de uma promessa em andamento, nao
+ * dado da tela.
+ */
+let resolverReimportacao: ((d: HistoryDecision) => void) | null = null;
+let resolverContas: ((c: Record<string, AccountOverride> | null) => void) | null = null;
 function rulesRepo(): FileRulesRepository {
   if (!repo) repo = new FileRulesRepository(createTextStore());
   return repo;
@@ -161,6 +216,7 @@ export const useStore = create<AppState>((set, get) => {
   return {
     screen: "onboarding",
     returnTo: "main",
+    historyReturnTo: "main",
     xlsxName: null,
     xlsxBytes: null,
     extBytes: null,
@@ -180,6 +236,12 @@ export const useStore = create<AppState>((set, get) => {
     avisosCategoria: [],
     regras: [],
     strategy: null,
+    historico: null,
+    gravandoHistorico: false,
+    retryHistorico: null,
+    reimportacao: null,
+    contasPendentes: null,
+    avisoMesmoArquivo: null,
     preAnalise: null,
     carteira: null,
     sugestoes: [],
@@ -207,6 +269,79 @@ export const useStore = create<AppState>((set, get) => {
      */
     openSettings: () => set(aoClicarNaEngrenagem({ screen: get().screen, returnTo: get().returnTo })),
     fecharSettings: () => set(aoFecharSettings({ screen: get().screen, returnTo: get().returnTo })),
+    abrirHistorico: () => {
+      const { screen, returnTo, historyReturnTo } = get();
+      const prox = aoAbrirHistorico({ screen, returnTo, historyReturnTo });
+      set({ screen: prox.screen, historyReturnTo: prox.historyReturnTo ?? "main" });
+    },
+    fecharHistorico: () => {
+      const { screen, returnTo, historyReturnTo } = get();
+      set({ screen: aoFecharHistorico({ screen, returnTo, historyReturnTo }).screen });
+    },
+
+    historyHooks: () => ({
+      open: openHistory,
+      decidirReimportacao: (conflitos) =>
+        new Promise<HistoryDecision>((resolve) => {
+          resolverReimportacao = resolve;
+          set({
+            reimportacao: {
+              conflitos: conflitos.map((c) => ({
+                key: c.chave,
+                contaRotulo: c.novo.contaRotulo,
+                registrado: c.registrado,
+                novo: c.novo,
+              })),
+              state: { phase: "preenchido" },
+            },
+          });
+        }),
+      informarContas: (pendencias, mensagem) =>
+        new Promise((resolve) => {
+          resolverContas = resolve;
+          set({ contasPendentes: { pendencias, mensagem } });
+        }),
+    }),
+
+    decidirReimportacao: (d) => {
+      const resolve = resolverReimportacao;
+      if (!resolve || !get().reimportacao) return;
+      resolverReimportacao = null;
+      // "Substituir": o diálogo fica em `carregando` ate o relatorio abrir
+      // (FA-02 volta ao passo 5). "Cancelar": fecha ja (FA-03).
+      set(
+        d === "substituir"
+          ? { reimportacao: { ...get().reimportacao!, state: { phase: "carregando" } } }
+          : { reimportacao: null },
+      );
+      resolve(d);
+    },
+
+    responderContas: (contas) => {
+      const resolve = resolverContas;
+      if (!resolve) return;
+      resolverContas = null;
+      set({ contasPendentes: null });
+      resolve(contas);
+    },
+
+    tentarHistoricoDeNovo: async () => {
+      const { retryHistorico, gravandoHistorico, historico } = get();
+      if (!retryHistorico || gravandoHistorico) return;
+      if (historico?.kind !== "erro" || !historico.podeTentarDeNovo) return;
+      set({ gravandoHistorico: true });
+      const novo = await retryHistorico();
+      set({ historico: novo, gravandoHistorico: false });
+    },
+
+    pararConciliacao: (avisoMesmoArquivo) =>
+      set({
+        running: false,
+        reimportacao: null,
+        contasPendentes: null,
+        avisoMesmoArquivo,
+        screen: "main",
+      }),
     setActiveProvider: (p) => persist({ ...get().settings, activeProvider: p }),
     setProviderModel: (p, model) =>
       persist({
@@ -293,8 +428,13 @@ export const useStore = create<AppState>((set, get) => {
         // alias nao gravado so custa uma conferencia a mais na proxima vez
       }
     },
-    setExt: (extName, extBytes) => set({ extName, extBytes }),
-    setRunning: (running) => set(running ? { running, partitions: [] } : { running }),
+    setExt: (extName, extBytes) => set({ extName, extBytes, avisoMesmoArquivo: null }),
+    setRunning: (running) =>
+      set(
+        running
+          ? { running, partitions: [], avisoMesmoArquivo: null }
+          : { running, reimportacao: null, contasPendentes: null },
+      ),
     setProgress: (progress, progressLabel, partitions) =>
       set({
         progress,
@@ -313,8 +453,15 @@ export const useStore = create<AppState>((set, get) => {
       avisosCategoria,
       regras,
       strategy,
+      historico,
+      retryHistorico,
     }) =>
       set({
+        historico: historico ?? null,
+        retryHistorico: retryHistorico ?? null,
+        gravandoHistorico: false,
+        reimportacao: null,
+        contasPendentes: null,
         report,
         dashboard,
         serialize,

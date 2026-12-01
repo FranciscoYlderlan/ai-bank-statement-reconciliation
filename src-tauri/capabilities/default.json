@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissoes do app: dialogos de arquivo, leitura/escrita local, notificacoes, store e stronghold.",
+  "description": "Permissoes do app: dialogos de arquivo, leitura/escrita local, notificacoes, store, stronghold e SQL do historico (load, select, execute, close).",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -12,6 +12,8 @@
     "fs:allow-exists",
     "fs:allow-mkdir",
     "notification:default",
-    "store:default"
+    "store:default",
+    "sql:default",
+    "sql:allow-execute"
   ]
 }

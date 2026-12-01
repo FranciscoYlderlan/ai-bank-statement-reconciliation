@@ -6,6 +6,113 @@ import { toBr } from "../../domain/dateptbr";
 import { describeDateOrder } from "../../domain/dateOrder";
 import { WorkbookProfile } from "../../domain/workbookProfile";
 import { Button, Card, SectionTitle, DirectionSign, DownloadButton } from "../components/ui";
+import type { HistoryOutcome } from "../engine";
+
+/**
+ * SELO DO HISTORICO (CMP-04) — o que aconteceu com o historico desta
+ * importacao. So apresentacao: recebe o resultado e devolve os eventos
+ * `tentou-de-novo` (so ERR-07) e `abriu-historico`.
+ *
+ * - vazio: sem historico na execucao, nao aparece;
+ * - carregando: "Gravando histórico…";
+ * - preenchido: "Registrado no histórico" ou "Substituído no histórico", com o
+ *   total do mes de cada competencia;
+ * - erro: a mensagem do ERR; "Tentar de novo" so no ERR-07; ver historico;
+ * - desabilitado: o aviso de FA-04 ("Este arquivo já foi importado em …").
+ */
+export function HistorySeal({
+  historico,
+  avisoMesmoArquivo,
+  gravando,
+  onTentarDeNovo,
+  onVerHistorico,
+}: {
+  historico: HistoryOutcome | null;
+  avisoMesmoArquivo?: string | null;
+  gravando: boolean;
+  onTentarDeNovo: () => void;
+  onVerHistorico: () => void;
+}) {
+  const verHistorico = (
+    <Button variant="ghost" onClick={onVerHistorico} disabled={gravando}>
+      Ver histórico
+    </Button>
+  );
+
+  if (avisoMesmoArquivo) {
+    return (
+      <Card className="flex flex-wrap items-center justify-between gap-3 p-4" >
+        <div role="status" className="text-sm text-ink-soft">
+          <span className="competence-tag">Histórico</span>{" "}
+          <span className="text-ink">{avisoMesmoArquivo}</span>
+        </div>
+        {verHistorico}
+      </Card>
+    );
+  }
+  if (!historico || historico.kind === "nada-a-gravar") return null;
+
+  if (gravando) {
+    return (
+      <Card className="p-4">
+        <div role="status" aria-live="polite" className="text-sm text-ink-soft">
+          Gravando histórico…
+        </div>
+      </Card>
+    );
+  }
+
+  if (historico.kind === "erro") {
+    return (
+      <Card className="flex flex-wrap items-center justify-between gap-3 border-saida/30 bg-saida-soft/40 p-4">
+        <div role="alert" className="text-sm text-saida">
+          {historico.message}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {historico.podeTentarDeNovo && (
+            <Button variant="danger" onClick={onTentarDeNovo}>
+              Tentar de novo
+            </Button>
+          )}
+          {verHistorico}
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="space-y-3 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="status" className="font-display text-sm font-semibold text-entrada">
+          {historico.kind === "substituido" ? "Substituído no histórico" : "Registrado no histórico"}
+        </div>
+        {verHistorico}
+      </div>
+      {historico.totais.length > 0 && (
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs uppercase tracking-wide text-ink-soft">
+              <th className="py-1 font-semibold">Total do mês</th>
+              <th className="py-1 text-right font-semibold">Entradas</th>
+              <th className="py-1 text-right font-semibold">Saídas</th>
+              <th className="py-1 text-right font-semibold">Líquido</th>
+            </tr>
+          </thead>
+          <tbody>
+            {historico.totais.map((t) => (
+              <tr key={t.competencia} className="border-t border-line">
+                <td className="py-1 font-mono text-xs">{t.competencia}</td>
+                <td className="py-1 text-right font-mono text-entrada">{formatCents(t.totalEntradaCentavos)}</td>
+                <td className="py-1 text-right font-mono text-saida">{formatCents(t.totalSaidaCentavos)}</td>
+                <td className="py-1 text-right font-mono">{formatCents(t.liquidoCentavos)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Card>
+  );
+}
 
 /**
  * A ordem das datas ABA A ABA. Mostrar so a da planilha inteira esconderia o
@@ -77,6 +184,10 @@ export function Report() {
     auditoriaCategoria,
     resumoCategoria,
     avisosCategoria,
+    historico,
+    gravandoHistorico,
+    tentarHistoricoDeNovo,
+    abrirHistorico,
   } = useStore();
   const dl = useDownload();
   if (!report || !dashboard) return null;
@@ -99,10 +210,23 @@ export function Report() {
           <span className="competence-tag">Relatório</span>
           <h2 className="font-display text-2xl font-bold tracking-tight">Resultado da conciliação</h2>
         </div>
-        <Button variant="subtle" onClick={() => setScreen("main")}>
-          ← Novo extrato
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* NAV-05 */}
+          <Button variant="ghost" onClick={abrirHistorico}>
+            Histórico
+          </Button>
+          <Button variant="subtle" onClick={() => setScreen("main")}>
+            ← Novo extrato
+          </Button>
+        </div>
       </div>
+
+      <HistorySeal
+        historico={historico}
+        gravando={gravandoHistorico}
+        onTentarDeNovo={() => void tentarHistoricoDeNovo()}
+        onVerHistorico={abrirHistorico}
+      />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {kpis.map((k) => (

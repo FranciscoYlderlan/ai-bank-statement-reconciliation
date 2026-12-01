@@ -14,6 +14,10 @@ tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-store = "2"
+# Historico de extratos (SQLite no app config dir). Fixo em 2.4.x: a 2.5+ exige
+# tauri ^2.12. Usa sqlx 0.8.6 / libsqlite3-sys 0.30 (links = "sqlite3"), por isso
+# o crate nao pode ter outro libsqlite3-sys (ex.: rusqlite) ao lado.
+tauri-plugin-sql = { version = "~2.4.1", features = ["sqlite"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,7 +25,6 @@ thiserror = "1"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 rust_decimal = "1"
 sha2 = "0.10"
-rusqlite = { version = "0.31", features = ["bundled"] }
 zip = "2"
 regex = "1"
 urlencoding = "2"
