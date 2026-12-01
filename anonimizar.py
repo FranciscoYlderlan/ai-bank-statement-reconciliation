@@ -478,9 +478,10 @@ PDF_CONNECTORS = {"da", "de", "do", "das", "dos", "e", "d", "du", "di", "del"}
 # CPF/CNPJ, inclusive mascarados ("***.123.456-**")
 PDF_CNPJ_RE = re.compile(r"(?<![\d*])[\d*]{2}\.[\d*]{3}\.[\d*]{3}/[\d*]{4}-[\d*]{2}(?![\d*])|(?<!\d)\d{14}(?!\d)")
 PDF_CPF_RE = re.compile(r"(?<![\d*])[\d*]{3}\.[\d*]{3}\.[\d*]{3}-[\d*]{2}(?![\d*])|(?<!\d)\d{11}(?!\d)")
-# agência e conta só com rótulo; o valor real do titular também vem do arquivo local
+# agência e conta só com rótulo; o valor real do titular também vem do arquivo local.
+# Valor seguido de vírgula é dinheiro ("SALDO EM CONTA CORRENTE 377,03"), não conta.
 PDF_AGCONTA_RE = re.compile(
-    r"(?i)(\b(?:ag[eê]ncia|ag\.?|conta(?:\s+corrente)?|c/c|cc)\s*(?:n[º°o.]*)?\s*[:\-]?\s*)(\d[\d.\-]*\d|\d)")
+    r"(?i)(\b(?:ag[eê]ncia|ag\.?|conta(?:\s+corrente)?|c/c|cc)\s*(?:n[º°o.]*)?\s*[:\-]?\s*)(\d[\d.\-]*\d|\d)(?![\d,])")
 # código de autenticação, id E2E de Pix, UUID: alfanumérico longo com dígito
 PDF_CODE_RE = re.compile(r"(?<![\w-])(?=[\w-]*\d)[A-Za-z0-9][A-Za-z0-9-]{15,}(?![\w-])")
 PDF_AUTH_LINE_RE = re.compile(r"(?i)autentica")
@@ -542,11 +543,25 @@ def _fake_code(real: str) -> str:
     return novo
 
 
+_FORCED: set = set()   # tokens de nomes reais: o fictício nunca pode ser um deles
+_POOL_LIVRE: list = []
+
+
+def _pool_livre() -> list:
+    """Pool sem token real, nem igual nem contido (ex.: um fictício que contém o real)."""
+    if not _POOL_LIVRE:
+        _POOL_LIVRE.extend(t for t in PDF_TOKEN_POOL
+                           if not any(f == _norm(t) or (len(f) >= 4 and f in _norm(t)) for f in _FORCED))
+    return _POOL_LIVRE
+
+
 def _fake_token(real: str) -> str:
-    """Token de nome fictício, estável (mesmo real -> mesmo fictício), com a caixa do real."""
+    """Token de nome fictício, estável (mesmo real -> mesmo fictício), com a caixa do real.
+    Nunca devolve um token de nome real do arquivo local (senão a busca acusaria vazamento)."""
     key = _norm(real)
     if key not in _tok_cache:
-        _tok_cache[key] = _pick("tok:" + key, PDF_TOKEN_POOL)
+        livres = [t for t in _pool_livre() if _norm(t) != key]
+        _tok_cache[key] = _pick("tok:" + key, livres or PDF_TOKEN_POOL)
     novo = _match_case(real, _tok_cache[key])
     if novo == _tok_cache[key] and real[:1].isupper():   # caixa mista: Título
         novo = novo.capitalize()
@@ -554,6 +569,8 @@ def _fake_token(real: str) -> str:
 
 
 _TOKEN_SPLIT = re.compile(r"(\s+)")
+# pedaço de nome colado a uma data curta, como na descrição do Itaú: "NOME27/09"
+_NAME_DATE_FRAG = re.compile(r"^([A-Za-zÀ-ÿ]{2,})(\d{2}/\d{2})$")
 _WORD_CORE = re.compile(r"^([^\wÀ-ÿ]*)([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’]*)([^\wÀ-ÿ]*)$")
 
 
@@ -628,6 +645,10 @@ def anonymize_pdf_line(line: str, keep: set, forced: set) -> str:
         i = j
 
     for k, t in enumerate(toks):
+        frag = _NAME_DATE_FRAG.match(t)
+        if not trocar[k] and frag and _norm(frag.group(1)) in forced:
+            toks[k] = _fake_token(frag.group(1)) + frag.group(2)
+            continue
         if trocar[k]:
             m = _WORD_CORE.match(t)
             toks[k] = m.group(1) + _fake_token(m.group(2)) + m.group(3)
@@ -645,6 +666,9 @@ def _invariantes(page: str) -> tuple:
 
 def anonymize_pdf_pages(pages: list) -> tuple:
     keep, forced = _pdf_keep_words(), _pdf_forced_tokens()
+    _FORCED.clear()
+    _FORCED.update(forced)
+    _POOL_LIVRE.clear()
     novas, problemas = [], []
     for n, page in enumerate(pages):
         nova = "\n".join(anonymize_pdf_line(l, keep, forced) for l in page.split("\n"))
@@ -673,7 +697,7 @@ def buscar_reais(arquivos: list) -> int:
         n = 0
         for v in reais:
             nv = _norm(v)
-            n += txt.count(nv)
+            n += _conta_real(txt, nv)
             dv = re.sub(r"\D", "", v)
             if len(dv) >= 8 and dv != nv:
                 n += dig.count(dv)
@@ -707,13 +731,18 @@ def main_pdf(entrada: str, saida: str):
         print("DRY-RUN — nada foi gravado. Use --apply.")
 
 
+def _conta_real(txt: str, nv: str) -> int:
+    """Ocorrências de nv em txt sem letra colada antes ou depois."""
+    return len(re.findall(r"(?<![a-z])" + re.escape(nv) + r"(?![a-z])", txt))
+
+
 def buscar_reais_textos(textos: list) -> int:
     raw = "\n".join(textos)
     txt, dig = _norm(raw), re.sub(r"\D", "", raw)
     n = 0
     for v in _real_values():
         nv = _norm(v)
-        n += txt.count(nv)
+        n += _conta_real(txt, nv)
         dv = re.sub(r"\D", "", v)
         if len(dv) >= 8 and dv != nv:
             n += dig.count(dv)
