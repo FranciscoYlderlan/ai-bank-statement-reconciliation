@@ -2,6 +2,11 @@ import { Transaction } from "../domain/transaction";
 import { Competence } from "../domain/competence";
 import { SheetRow, SheetRowLayout } from "../domain/layout";
 import { RulesFile } from "../domain/ruleSet";
+import {
+  StatementKey,
+  StatementRecord,
+  StatementRecordInput,
+} from "../domain/statementRecord";
 
 /**
  * Portas (traits) — a fronteira testavel entre os use cases e os detalhes
@@ -75,11 +80,49 @@ export interface SpreadsheetTarget {
   ): Promise<AppendOutcome>;
 }
 
-/** Cache/historico local (SQLite no desktop; memoria no demo). */
+/**
+ * Dedup de LANCAMENTOS (hash por transacao), so em memoria, por execucao. E o
+ * que o `importStatement` recebe; nao persiste entre execucoes.
+ */
 export interface LedgerRepository {
   knownHashes(comp: Competence): Promise<Set<string>>;
   appendLedger(entries: LedgerEntry[]): Promise<void>;
 }
+
+/**
+ * HISTORICO de extratos (ENT-02, UC-02 e UC-03): um registro de totais por
+ * banco + conta + competencia. SQLite no desktop; memoria no navegador e nos
+ * testes (`MemoryLedger`).
+ *
+ * Erros (todos `HistoricoError`, de `domain/statementRecord.ts`):
+ * - leitura ou abertura falha: `HISTORICO_INDISPONIVEL` (ERR-09);
+ * - registro invalido: o codigo da violacao de ENT-02 (ERR-08, ERR-10 a ERR-13);
+ * - chave existente fora de `replaceKeys`: `REGISTRO_DUPLICADO` (ERR-14);
+ * - gravacao falha: `HISTORICO_FALHA_GRAVAR` (ERR-07).
+ */
+export interface StatementHistoryRepository {
+  /** Registros das chaves pedidas (as que nao existem nao aparecem). */
+  findRecords(keys: StatementKey[]): Promise<StatementRecord[]>;
+  /** Registros gravados a partir do arquivo com este hash (FA-04). */
+  findByFileHash(hash: string): Promise<StatementRecord[]>;
+  /**
+   * Grava TUDO ou NADA. Chave nova: insere. Chave existente listada em
+   * `replaceKeys`: a mesma linha recebe os valores novos, `substituidoEm` e a
+   * versao que saiu em `totaisAnteriores` (FA-02). Chave existente fora de
+   * `replaceKeys`, ou repetida no lote: ERR-14, nada gravado.
+   */
+  saveRecords(
+    records: StatementRecordInput[],
+    opts: { replaceKeys: StatementKey[] },
+  ): Promise<void>;
+  /** Competencias com registro, da mais recente para a mais antiga. */
+  listCompetences(): Promise<string[]>;
+  /** Registros da competencia (um por banco + conta; RN-05). */
+  listByCompetence(competencia: string): Promise<StatementRecord[]>;
+}
+
+/** O ledger completo: dedup da execucao + historico persistente. */
+export type HistoryLedger = LedgerRepository & StatementHistoryRepository;
 
 export interface LedgerEntry {
   competenceKey: string;
