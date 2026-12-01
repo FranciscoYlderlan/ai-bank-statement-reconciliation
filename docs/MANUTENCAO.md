@@ -601,7 +601,7 @@ diante, todo lançamento está coberto.
 > é exatamente esse o erro que não queremos.
 
 Uma diferença que vale saber: o parser direto transcreve a descrição **como o
-banco escreveu** (`Pix recebido - Bumba Acai`), enquanto a IA a reescreve no
+banco escreveu** (`Pix recebido - Heitor Ursula`), enquanto a IA a reescreve no
 padrão que aprendeu da planilha. Como a descrição entra no hash de dedup,
 reimportar pelo outro caminho um extrato que já entrou pode gerar duplicata. A
 **conta** é a mesma nos dois caminhos, por construção (`domain/accountRef.ts`).

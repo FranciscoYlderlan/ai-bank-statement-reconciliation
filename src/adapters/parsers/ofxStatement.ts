@@ -138,7 +138,7 @@ export function isOfxStatement(text: string): boolean {
 
 /**
  * O MEMO do OFX da Stone vem no formato `NOME - Instrumento | Detalhe`
- * (`BUMBA ACAI - Transferência | Pix`). A planilha do cliente escreve
+ * (`HEITOR URSULA - Transferência | Pix`). A planilha do cliente escreve
  * `Pix - NOME`, e e desse padrao que as regras da casa dependem (§3.3) — entao
  * viramos a frase, usando o mesmo dicionario de instrumento do extrato
  * tabular, para que os dois caminhos escrevam a MESMA descricao.
