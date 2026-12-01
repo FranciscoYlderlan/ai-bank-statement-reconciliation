@@ -127,6 +127,19 @@ export function recusaAssinaturaAmbigua(bancos: string[]): Recusa {
   );
 }
 
+/**
+ * ERR-16, no modelo do contrato: "A leitura direta nao fechou o saldo em {n}
+ * elo(s), ex.: {detalhe}. A IA leu o arquivo." O ponto final do detalhe sai,
+ * para a frase nao ficar com dois pontos seguidos.
+ */
+export function recusaCadeiaDivergente(elos: number, detalhe: string): Recusa {
+  const ex = detalhe.trim().replace(/\.+$/, "");
+  return recusa(
+    "ERR-16",
+    `A leitura direta não fechou o saldo em ${elos} elo(s), ex.: ${ex}. A IA leu o arquivo.`,
+  );
+}
+
 /* ── agrupamento ────────────────────────────────────────────────────────── */
 
 /**
@@ -375,20 +388,14 @@ export function provarLeitura(entrada: EntradaProva): ResultadoProva {
     );
   }
   if (cadeia.divergencias > 0) {
-    recusas.push(
-      recusa(
-        "ERR-16",
-        `A leitura direta não fechou o saldo em ${cadeia.divergencias} dia(s), ` +
-          `ex.: ${cadeia.detalhes[0]} A IA leu o arquivo.`,
-      ),
-    );
+    recusas.push(recusaCadeiaDivergente(cadeia.divergencias, cadeia.detalhes[0]));
   } else if (!somaConfere) {
+    // a soma total e um elo so: inicial -> final
     recusas.push(
-      recusa(
-        "ERR-16",
-        `A leitura direta não fechou o saldo: a soma dos lançamentos ` +
-          `(${reais(cadeia.somaLancamentos)}) não é saldo final − inicial ` +
-          `(${reais(cadeia.saldoFinalCalculado - cadeia.saldoInicialCalculado)}). A IA leu o arquivo.`,
+      recusaCadeiaDivergente(
+        1,
+        `a soma dos lançamentos (${reais(cadeia.somaLancamentos)}) não é saldo final − inicial ` +
+          `(${reais(cadeia.saldoFinalCalculado - cadeia.saldoInicialCalculado)})`,
       ),
     );
   }

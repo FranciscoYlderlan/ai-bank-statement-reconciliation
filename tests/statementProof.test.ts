@@ -7,6 +7,7 @@ import {
   leituraAceita,
   motivoRecusa,
   recusaAssinaturaAmbigua,
+  recusaCadeiaDivergente,
   CODIGOS_RECUSA,
   EntradaProva,
   ItemPorData,
@@ -194,6 +195,30 @@ describe("cada condicao de recusa devolve o seu codigo", () => {
     expect(r.prova.divergencias).toBe(1);
     expect(motivoRecusa(r)?.codigo).toBe("LEITURA_CADEIA_DIVERGENTE");
     expect(motivoRecusa(r)?.mensagem).toContain("02/08/2026");
+    expect(motivoRecusa(r)?.mensagem).toBe(
+      `A leitura direta não fechou o saldo em 1 elo(s), ex.: ${r.prova.detalhes[0].replace(/\.$/, "")}. ` +
+        "A IA leu o arquivo.",
+    );
+  });
+
+  it("ERR-16: a mensagem conta elos e segue o modelo do contrato", () => {
+    expect(recusaCadeiaDivergente(2, "02/08/2026: saldo R$ 1,00 não confere com R$ 2,00.")).toEqual({
+      id: "ERR-16",
+      codigo: "LEITURA_CADEIA_DIVERGENTE",
+      mensagem:
+        "A leitura direta não fechou o saldo em 2 elo(s), ex.: 02/08/2026: saldo R$ 1,00 não " +
+        "confere com R$ 2,00. A IA leu o arquivo.",
+    });
+    // soma total diferente de final - inicial: mesmo modelo, um elo
+    expect(
+      recusaCadeiaDivergente(
+        1,
+        "a soma dos lançamentos (R$ 10,00) não é saldo final − inicial (R$ 12,00)",
+      ).mensagem,
+    ).toBe(
+      "A leitura direta não fechou o saldo em 1 elo(s), ex.: a soma dos lançamentos (R$ 10,00) " +
+        "não é saldo final − inicial (R$ 12,00). A IA leu o arquivo.",
+    );
   });
 
   it("ERR-16: linha duplicada", () => {
