@@ -60,6 +60,12 @@ export interface EntradaProva {
   linhasNaoLidas: LinhaNaoLida[];
   saldoInicialDeclarado?: number | null;
   saldoFinalDeclarado?: number | null;
+  /**
+   * Saldos finais declarados em outras paginas do mesmo extrato (cabecalho
+   * repetido ou nova linha "Saldo final"). Um valor diferente do calculado e
+   * ERR-19, como o saldo final declarado (contrato M-06).
+   */
+  outrosSaldosFinaisDeclarados?: number[];
   periodoInicio?: PlainDate | null;
   periodoFim?: PlainDate | null;
 }
@@ -369,7 +375,13 @@ export function provarLeitura(entrada: EntradaProva): ResultadoProva {
   }
 
   const inicialConfere = inicialDecl === null || inicialDecl === cadeia.saldoInicialCalculado;
-  const finalConfere = finalDecl === null || finalDecl === cadeia.saldoFinalCalculado;
+  // todo saldo final declarado, em qualquer pagina, tem de bater com o calculado
+  const finaisDeclarados = [
+    ...(finalDecl === null ? [] : [finalDecl]),
+    ...(entrada.outrosSaldosFinaisDeclarados ?? []),
+  ];
+  const finalDivergente = finaisDeclarados.find((v) => v !== cadeia.saldoFinalCalculado);
+  const finalConfere = finalDivergente === undefined;
   const declaradoConfere = inicialConfere && finalConfere;
   const somaConfere =
     cadeia.somaLancamentos === cadeia.saldoFinalCalculado - cadeia.saldoInicialCalculado;
@@ -441,7 +453,7 @@ export function provarLeitura(entrada: EntradaProva): ResultadoProva {
       recusa(
         "ERR-19",
         `O saldo final calculado (${reais(cadeia.saldoFinalCalculado)}) não bate com o ` +
-          `declarado (${reais(finalDecl as number)}). A IA leu o arquivo.`,
+          `declarado (${reais(finalDivergente as number)}). A IA leu o arquivo.`,
       ),
     );
   }

@@ -218,7 +218,7 @@ describe("recusas com o codigo certo", () => {
     expect(isTrustworthy(r)).toBe(false);
   });
 
-  it("saldo final trocado so numa pagina seguinte tambem e recusado", () => {
+  it("paginas com saldos finais declarados diferentes -> ERR-19, nao ERR-17 (M-06)", () => {
     const pages = ifood();
     pages[2] = pages[2].replace(
       "final do período selecionado: R$ 253,54",
@@ -226,7 +226,15 @@ describe("recusas com o codigo certo", () => {
     );
     const r = parseIfoodPages(pages);
     expect(isTrustworthy(r)).toBe(false);
-    expect(r.prova.recusas.map((x) => x.codigo)).toContain("LEITURA_LINHA_NAO_LIDA");
+    expect(r.unread).toEqual([]);
+    expect(r.prova.prova.declaradoConfere).toBe(false);
+    expect(r.prova.recusas.map((x) => x.id)).toEqual(["ERR-19"]);
+    const recusa = motivoRecusa(r.prova);
+    expect(recusa?.codigo).toBe("LEITURA_SALDO_DECLARADO_DIVERGENTE");
+    expect(recusa?.mensagem).toBe(
+      "O saldo final calculado (R$ 253,54) não bate com o declarado (R$ 1,00). A IA leu o arquivo.",
+    );
+    expect(rejectionReason(r)).toMatch(/^LEITURA_SALDO_DECLARADO_DIVERGENTE: /);
   });
 
   it("saldo do dia trocado -> ERR-16", () => {

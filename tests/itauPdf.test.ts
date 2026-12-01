@@ -245,6 +245,34 @@ describe("recusas", () => {
     expect(rejectionReason(r)).toContain("R$ 477,03");
   });
 
+  /** Pagina 2 com o cabecalho da pagina 1 repetido, com o saldo total dado. */
+  function comCabecalhoRepetido(saldoTotal: string): string[] {
+    const ps = [...pages];
+    const linhas = ps[0].split("\n");
+    const iCab = linhas.findIndex((l) => l.startsWith("Data Lançamentos"));
+    const cabecalho = linhas
+      .slice(0, iCab + 1)
+      .map((l) => (l.startsWith("R$ 377,03 ") ? l.replace("R$ 377,03", saldoTotal) : l));
+    ps[1] = [...cabecalho, ps[1]].join("\n");
+    return ps;
+  }
+
+  it("cabecalho repetido com o mesmo saldo total: a leitura segue aceita", () => {
+    const r = parseItauPages(comCabecalhoRepetido("R$ 377,03"));
+    expect(r.unread).toEqual([]);
+    expect(isTrustworthy(r)).toBe(true);
+  });
+
+  it("paginas com saldos totais declarados diferentes → ERR-19 (M-06)", () => {
+    const r = parseItauPages(comCabecalhoRepetido("R$ 1,00"));
+    expect(isTrustworthy(r)).toBe(false);
+    expect(r.unread).toEqual([]);
+    expect(r.prova.recusas.map((x) => x.id)).toEqual(["ERR-19"]);
+    expect(motivoRecusa(r.prova)?.mensagem).toBe(
+      "O saldo final calculado (R$ 377,03) não bate com o declarado (R$ 1,00). A IA leu o arquivo.",
+    );
+  });
+
   it("saldo anterior trocado → ERR-16 ou ERR-19, nunca aceita", () => {
     const ps = [...pages];
     ps[7] = ps[7].replace("31/07/2026 SALDO ANTERIOR 0,00", "31/07/2026 SALDO ANTERIOR 5,00");

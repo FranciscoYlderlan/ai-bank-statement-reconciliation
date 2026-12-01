@@ -166,6 +166,29 @@ describe("conferencia pela cadeia de saldo — a prova de que a leitura fechou",
     expect(rejectionReason(r)).toMatch(/^LEITURA_CADEIA_DIVERGENTE: /);
   });
 
+  it("\"Saldo final\" igual ao calculado em duas paginas: a leitura segue aceita", () => {
+    const ps = [...pages];
+    ps[0] += "\n09/08/2026 Saldo final R$ 33,18";
+    ps[1] += "\n13/08/2026 Saldo final R$ 33,18";
+    const r = parsePagBankPages(ps);
+    expect(r.prova.prova.saldoFinalDeclarado).toBe(3318);
+    expect(isTrustworthy(r)).toBe(true);
+  });
+
+  it("paginas com saldos finais declarados diferentes -> ERR-19 (M-06)", () => {
+    const ps = [...pages];
+    ps[0] += "\n09/08/2026 Saldo final R$ 1,00";
+    ps[1] += "\n13/08/2026 Saldo final R$ 33,18";
+    const r = parsePagBankPages(ps);
+    expect(isTrustworthy(r)).toBe(false);
+    expect(r.unread).toEqual([]);
+    expect(r.prova.recusas.map((x) => x.id)).toEqual(["ERR-19"]);
+    expect(rejectionReason(r)).toBe(
+      "LEITURA_SALDO_DECLARADO_DIVERGENTE: O saldo final calculado (R$ 33,18) não bate com o " +
+        "declarado (R$ 1,00). A IA leu o arquivo.",
+    );
+  });
+
   it("lancamento fora do periodo do cabecalho e recusado (ERR-18)", () => {
     const fora = pages.map((p) => p.replace("Periodo: 15/07/2026 a 14/08/2026", "Periodo: 18/07/2026 a 14/08/2026"));
     const r = parsePagBankPages(fora);

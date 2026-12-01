@@ -214,6 +214,8 @@ export function parsePagBankPages(pages: string[]): PagBankParseResult {
   const itens: ItemPorData[] = [];
   let saldoInicialDeclarado: number | null = null;
   let saldoFinalDeclarado: number | null = null;
+  /** "Saldo final" repetido em outra linha ou pagina (ERR-19, M-06). */
+  const outrosSaldosFinais: number[] = [];
 
   pages.forEach((pageText, pageIndex) => {
     // Cada pagina tem um bloco de identificacao antes da tabela (e o cabecalho
@@ -261,7 +263,8 @@ export function parsePagBankPages(pages: string[]): PagBankParseResult {
         continue;
       }
       if (saldo === "final") {
-        saldoFinalDeclarado = comSinal;
+        if (saldoFinalDeclarado === null) saldoFinalDeclarado = comSinal;
+        else outrosSaldosFinais.push(comSinal);
         continue;
       }
       if (saldo === "outro") continue; // saldo informativo: nunca lancamento
@@ -284,6 +287,7 @@ export function parsePagBankPages(pages: string[]): PagBankParseResult {
     linhasNaoLidas: unread.map((u) => ({ pagina: u.page, texto: u.text })),
     saldoInicialDeclarado,
     saldoFinalDeclarado,
+    outrosSaldosFinaisDeclarados: outrosSaldosFinais,
     periodoInicio: cabecalho.periodoInicio,
     periodoFim: cabecalho.periodoFim,
   });

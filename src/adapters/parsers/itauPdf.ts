@@ -347,6 +347,8 @@ export function parseItauPages(pages: string[]): ItauParseResult {
   const unread: UnreadLine[] = [];
   const tokens: Token[] = [];
   let saldoInicialDeclarado: number | null = null;
+  /** "Saldo total" do cabecalho repetido nas paginas seguintes (ERR-19, M-06). */
+  const outrosSaldosFinais: number[] = [];
   /** depois do SALDO ANTERIOR (ou do rodape), a tabela acabou. */
   let fimDaTabela = false;
   let noRodape = false;
@@ -358,6 +360,11 @@ export function parseItauPages(pages: string[]): ItauParseResult {
     const iCab = linhas.findIndex((l) => RE_CABECALHO_TABELA.test(semAcento(l)));
     const inicio = iCab >= 0 ? iCab + 1 : pageIndex === 0 ? linhas.length : 0;
     const noInicioDaPagina = tokens.length;
+    // cabecalho repetido: o "Saldo total" dele vai para a prova (M-06)
+    if (pageIndex > 0 && iCab >= 0) {
+      const repetido = readHeader(linhas.slice(0, iCab).join("\n")).saldoTotalCentavos;
+      if (repetido !== null) outrosSaldosFinais.push(repetido);
+    }
 
     for (const linha of linhas.slice(inicio)) {
       if (linha === "") continue;
@@ -456,6 +463,7 @@ export function parseItauPages(pages: string[]): ItauParseResult {
     linhasNaoLidas: unread.map((u) => ({ pagina: u.page, texto: u.text })),
     saldoInicialDeclarado,
     saldoFinalDeclarado: cabecalho.saldoTotalCentavos,
+    outrosSaldosFinaisDeclarados: outrosSaldosFinais,
     periodoInicio: cabecalho.periodoInicio,
     periodoFim: cabecalho.periodoFim,
   });

@@ -233,22 +233,24 @@ export function parseIfoodPages(pages: string[]): IfoodParseResult {
     else lancar(p.data, p.descricao, comSinal, `${p.linha} ${linhaValor}`);
     pendente = null;
   };
+  const outrosSaldosFinais: number[] = [];
   const largarPendente = () => {
     if (pendente) unread.push({ page: pendente.page, text: pendente.linha });
     pendente = null;
   };
 
   pages.forEach((pageText, pageIndex) => {
-    // O cabecalho se repete em toda pagina. As paginas seguintes tem de
-    // declarar o mesmo saldo final; se nao, a linha conta como nao lida.
+    // O cabecalho se repete em toda pagina. O saldo final de cada pagina
+    // seguinte vai para a prova: valor diferente do calculado e ERR-19 (M-06).
+    // Pagina sem o saldo no cabecalho conta como linha nao lida.
     if (pageIndex > 0) {
       const h = readHeader(pageText);
-      if (h.saldoFinalDeclarado !== cabecalho.saldoFinalDeclarado) {
-        const linha = pageText
-          .split(/\r?\n/)
-          .map(limpa)
-          .find((l) => /^saldo disponivel no final/.test(semAcento(l)));
-        unread.push({ page: pageIndex, text: linha ?? "saldo final do cabeçalho ausente" });
+      if (h.saldoFinalDeclarado === null) {
+        if (cabecalho.saldoFinalDeclarado !== null) {
+          unread.push({ page: pageIndex, text: "saldo final do cabeçalho ausente" });
+        }
+      } else {
+        outrosSaldosFinais.push(h.saldoFinalDeclarado);
       }
     }
 
@@ -325,6 +327,7 @@ export function parseIfoodPages(pages: string[]): IfoodParseResult {
     // o iFood nao declara saldo inicial; o final vem do cabecalho (RN-08)
     saldoInicialDeclarado: null,
     saldoFinalDeclarado: cabecalho.saldoFinalDeclarado,
+    outrosSaldosFinaisDeclarados: outrosSaldosFinais,
     periodoInicio: cabecalho.periodoInicio,
     periodoFim: cabecalho.periodoFim,
   });
